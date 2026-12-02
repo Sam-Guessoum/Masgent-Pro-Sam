@@ -149,4 +149,11 @@ aside { background: #112737; border-right: 1px solid #243c4a; }
 .catalog-source { display: block; margin-bottom: .7rem; font-size: .82rem; }
 .crystal-stage { background: #fff; border: 1px solid #dce5eb; }
 .viewer-toolbar button[aria-pressed=true] { background: #e4f1f0; border-color: #8ab7b3; color: #184f4e; }
+.merge-note { font-size: .82rem; color: #52637d; }
+.link-button { background: none; border: 0; padding: 0; color: #1b5fb4; text-decoration: underline; font: inherit; cursor: pointer; }
+.merged-row { flex-wrap: wrap; }
+.material-row .source-badges { display: flex; flex-wrap: wrap; gap: .25rem; margin-left: auto; }
+.material-row .source-badge { background: #e4f1f0; color: #184f4e; border-radius: .35rem; padding: .05rem .35rem; font-size: .72rem; }
+.merged-detail { display: grid; gap: 1rem; min-width: 0; }
+.record-choice select { width: 100%; margin-bottom: .6rem; }
 @media (max-width: 720px) { .shell { grid-template-columns: minmax(0, 1fr); } }

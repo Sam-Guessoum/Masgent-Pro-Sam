@@ -36,7 +36,7 @@ function family(symbol, row) {
 }
 
 const catalogs = {
-  bundled: 'Example crystals', mp: 'Materials Project', oqmd: 'OQMD',
+  all: 'All sources', bundled: 'Example crystals', mp: 'Materials Project', oqmd: 'OQMD',
   aflow: 'AFLOW', alexandria: 'Alexandria PBE', nomad: 'NOMAD',
 };
 const catalogLinks = {
@@ -99,7 +99,8 @@ export function MaterialsExplorer({ api, onError, useMaterial }) {
           aria-label={'Remove ' + elements[symbol].name}>{symbol} ×</button>)}
       </div>}
     </section>
-    {source !== 'bundled' ? <OnlineCatalog key={source} source={source} api={api} onError={onError} query={query} selected={selected} useMaterial={useMaterial} /> :
+    {source === 'all' ? <AllSources api={api} onError={onError} query={query} selected={selected} useMaterial={useMaterial} /> :
+    source !== 'bundled' ? <OnlineCatalog key={source} source={source} api={api} onError={onError} query={query} selected={selected} useMaterial={useMaterial} /> :
     <div className="materials-layout">
       <section className="panel material-list">
         <h2>Matching structures <span className="count">{matching.length}</span></h2>
@@ -176,6 +177,107 @@ function OnlineCatalog({ source, api, onError, query, selected, useMaterial }) {
     </section>
     {chosen && <CrystalPreview key={chosen} endpoint={root + '/structure' + (source === 'mp' ? '/' : '?id=') + encodeURIComponent(chosen)}
       api={api} onError={onError} />}
+  </div>;
+}
+
+const rowsPerPage = 25;
+const maxBatches = 5;
+
+function AllSources({ api, onError, query, selected, useMaterial }) {
+  const [request, setRequest] = useState(null);
+  const [response, setResponse] = useState(null);
+  const [error, setError] = useState('');
+  const [page, setPage] = useState(0);
+  const [chosen, setChosen] = useState('');
+  useEffect(() => {
+    if (!request) return;
+    let active = true;
+    let timer;
+    async function poll(retry) {
+      const params = new URLSearchParams({ query: request.query, elements: request.elements, pages: request.pages });
+      if (retry) params.set('retry', '1');
+      try {
+        const data = await api('/catalogs/all/search?' + params);
+        if (!active) return;
+        setResponse(data);
+        if (data.pending) timer = setTimeout(() => poll(false), 2000);
+      } catch (error) {
+        if (!active) return;
+        if (error.status === 401) onError(error);
+        else setError(error.message);
+      }
+    }
+    poll(true);
+    return () => { active = false; clearTimeout(timer); };
+  }, [request]);
+
+  function search() {
+    setError('');
+    setResponse(null);
+    setPage(0);
+    setChosen('');
+    setRequest({ query: query.trim(), elements: selected.join(','), pages: 1 });
+  }
+
+  // The choice names a source record, so it survives regrouping as slow catalogs answer.
+  const key = record => record.source + ':' + record.id;
+  const items = response?.items || [];
+  const item = items.find(entry => entry.records.some(record => key(record) === chosen));
+  const record = item?.records.find(entry => key(entry) === chosen);
+  const lastPage = Math.max(0, Math.ceil(items.length / rowsPerPage) - 1);
+  const shownPage = Math.min(page, lastPage);
+  const moreSources = response?.sources.filter(source => source.more) || [];
+  const canLoadMore = moreSources.some(source => !source.full) && request.pages < maxBatches;
+  const duplicates = response ? response.records - items.length : 0;
+  const waiting = response?.sources.filter(source => source.pending).map(source => catalogs[source.id]) || [];
+  const failed = response?.sources.filter(source => source.message && !source.skipped && !source.pending)
+    .map(source => catalogs[source.id]) || [];
+  const endpoint = record && (record.source === 'bundled' ? '/structures/' + record.index
+    : record.source === 'mp' ? '/materials-project/structure/' + encodeURIComponent(record.id)
+      : '/catalogs/' + record.source + '/structure?id=' + encodeURIComponent(record.id));
+
+  return <div className="materials-layout">
+    <section className="panel material-list">
+      <h2>All sources</h2>
+      <p className="merge-note">Records with the same formula and crystal structure are combined. Magnetic order is not compared.</p>
+      <button className="primary" disabled={!query.trim() && !selected.length} onClick={search}>Search all sources</button>
+      {error && <p className="error" role="alert">{error}</p>}
+      {request && !response && !error && <p role="status">Searching all sources…</p>}
+      {response && <>
+        <p role="status">{items.length.toLocaleString()} unique {items.length === 1 ? 'material' : 'materials'} · {duplicates.toLocaleString()} {duplicates === 1 ? 'duplicate' : 'duplicates'} combined</p>
+        {waiting.length > 0 && <p className="merge-note">Still searching {waiting.join(', ')}…</p>}
+        {failed.length > 0 && <p className="merge-note">{failed.join(', ')} did not answer.{' '}
+          {!response.pending && <button type="button" className="link-button" onClick={() => setRequest({ ...request })}>Retry</button>}</p>}
+        {!items.length && !response.pending && <p>No structures match this search.</p>}
+      </>}
+      {items.slice(shownPage * rowsPerPage, (shownPage + 1) * rowsPerPage).map(entry => <button key={key(entry.records[0])}
+        className="material-row merged-row" aria-pressed={entry === item} onClick={() => setChosen(key(entry.records[0]))}>
+        <strong>{entry.formula}</strong>
+        <span>{entry.spacegroup || 'Not compared'}</span>
+        <span className="source-badges">{[...new Set(entry.records.map(record => record.source))].map(source =>
+          <span key={source} className="source-badge">{catalogs[source]}</span>)}</span>
+      </button>)}
+      {items.length > 0 && <div className="viewer-toolbar">
+        <span>Page {shownPage + 1} of {lastPage + 1}</span>
+        <button type="button" disabled={shownPage === 0} onClick={() => setPage(shownPage - 1)}>Previous</button>
+        <button type="button" disabled={shownPage === lastPage} onClick={() => setPage(shownPage + 1)}>Next</button>
+      </div>}
+      {canLoadMore && <button className="secondary use-material" disabled={response.pending}
+        onClick={() => setRequest({ ...request, pages: request.pages + 1 })}>Load more records</button>}
+      {response && !canLoadMore && moreSources.length > 0 && !response.pending &&
+        <p>The limit per catalog was reached. Narrow the search to see the rest.</p>}
+    </section>
+    {record && <div className="merged-detail">
+      <section className="panel record-choice">
+        <label>Source record ({item.records.length})<select value={chosen} onChange={event => setChosen(event.target.value)}>
+          {item.records.map(entry => <option key={key(entry)} value={key(entry)}>{catalogs[entry.source]} · {entry.id}</option>)}
+        </select></label>
+        {catalogLinks[record.source] && <a className="catalog-source" href={catalogLinks[record.source]} target="_blank" rel="noreferrer">Source and citation ↗</a>}
+        <button className="secondary"
+          onClick={() => useMaterial(record.source === 'bundled' ? record.id : chosen)}>Use {record.id} as simulation input</button>
+      </section>
+      <CrystalPreview key={endpoint} endpoint={endpoint} api={api} onError={onError} />
+    </div>}
   </div>;
 }
 

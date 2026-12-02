@@ -8,8 +8,9 @@ import os
 import re
 import sys
 from zipfile import BadZipFile
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 from contextlib import ExitStack
+from functools import partial
 from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,8 +22,9 @@ import requests
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory, session
 
 WEB = Path(__file__).resolve().parent
-sys.path.insert(0, str(WEB.parent / "streamlit_app"))
+sys.path[:0] = [str(WEB), str(WEB.parent / "streamlit_app")]
 
+from catalog_merge import CombinedSearch, Skipped, SourceError, make_record
 from core import examples, parsers
 from core.catalog import PAGES
 from core.registry import form_fields, get_tool, validate
@@ -298,9 +300,45 @@ def create_app():
         except (ValueError, OSError, csv.Error):
             return {"error": "Could not read the calculation data."}, 422
 
+    def search_bundled(query, symbols, cursor):
+        from pymatgen.io.vasp import Poscar
+
+        composition = query_composition(query)
+        records = []
+        for index, name in enumerate(examples_list):
+            structure = Poscar.from_file(examples.structure_path(name), check_for_potcar=False).structure
+            formula = structure.composition.reduced_formula
+            if composition is not None and formula != composition.reduced_formula:
+                continue
+            if composition is None and query.lower() not in name.lower():
+                continue
+            if set(symbols) <= {element.symbol for element in structure.composition.elements}:
+                records.append(make_record("bundled", name, formula, structure, index=index))
+        return records, ""
+
+    combined = CombinedSearch({"bundled": search_bundled, "mp": closest_first(search_mp), **{
+        provider: closest_first(partial(search_optimade, provider)) for provider in PUBLIC_CATALOGS}})
+
+    @app.get("/api/catalogs/all/search")
+    def combined_search():
+        from pymatgen.core import Element
+
+        query = request.args.get("query", "").strip()
+        symbols = request.args.get("elements", "").split(",") if request.args.get("elements") else []
+        pages = request.args.get("pages", default=1, type=int)
+        if (not 1 <= pages <= CombinedSearch.MAX_PAGES or len(symbols) > 18
+                or any(not Element.is_valid_symbol(symbol) for symbol in symbols)
+                or (query and not COMBINED_QUERY.fullmatch(query))):
+            abort(400)
+        if not query and not symbols:
+            return {"error": "Enter a formula, record ID, or select an element."}, 400
+        if Element.is_valid_symbol(query):
+            symbols, query = [*{*symbols, query}], ""
+        return combined.poll(query, symbols, pages, request.args.get("retry") == "1")
+
     @app.get("/api/catalogs/<provider>/search")
     def public_search(provider):
-        from pymatgen.core import Composition, Element
+        from pymatgen.core import Element
 
         if provider not in PUBLIC_CATALOGS:
             abort(404)
@@ -312,27 +350,10 @@ def create_app():
                 or any(not Element.is_valid_symbol(symbol) for symbol in symbols)
                 or (query and not PUBLIC_ID.fullmatch(query)) or (cursor and not PUBLIC_ID.fullmatch(cursor))):
             abort(400)
-        filters = []
-        if query:
-            if ":" not in query and "-" not in query and not query.isdigit():
-                try:
-                    comp = Composition(query, strict=True).reduced_composition
-                    aflow = provider == "aflow"
-                    formula = "".join(symbol + (f"{amount:g}" if aflow or amount != 1 else "")
-                                      for symbol, amount in sorted(comp.get_el_amt_dict().items()))
-                    property_name = "chemical_formula_descriptive" if aflow else "chemical_formula_reduced"
-                    filters.append(f'{property_name}="{formula}"')
-                except (ValueError, TypeError):
-                    filters.append(f'id="{query}"')
-            else:
-                filters.append(f'id="{query}"')
-        if symbols:
-            filters.append("elements HAS ALL " + ",".join(f'"{symbol}"' for symbol in symbols))
-        if not filters:
+        expression = optimade_filter(provider, query, symbols)
+        if not expression:
             return {"error": "Enter a formula, record ID, or select an element."}, 400
-        if provider == "nomad":
-            filters.append("nperiodic_dimensions=3")
-        data, error = optimade_query(provider, " AND ".join(filters), 25, page * 25, cursor)
+        data, error = optimade_query(provider, expression, 25, page * 25, cursor)
         if error:
             return error
         items = [{"material_id": doc["id"], "formula_pretty": doc["attributes"].get("chemical_formula_reduced") or doc["id"]}
@@ -342,7 +363,10 @@ def create_app():
         if isinstance(next_link, dict):
             next_link = next_link.get("href")
         paging = parse_qs(urlsplit(next_link).query) if isinstance(next_link, str) else {}
-        return {"items": items, "more": bool(next_link or meta.get("more_data_available")),
+        more = meta.get("more_data_available")
+        if provider != "aflow":  # AFLOW supplies a next link even after its last page
+            more = next_link or more
+        return {"items": items, "more": bool(more),
                 "cursor": paging.get("page_after", [""])[0]}
 
     @app.get("/api/catalogs/<provider>/structure")
@@ -498,14 +522,14 @@ def geometry_payload(structure):
 MP_ID = re.compile(r"(?:mp|mvc)-[A-Za-z0-9]{1,32}")
 
 
-def mp_summary(params):
+def mp_summary(params, timeout=16):
     key = get_secret("MP_API_KEY")
     if not key:
         return None, ({"error": "Set MP_API_KEY on the server to enable Materials Project search."}, 503)
     try:
         response = requests.get("https://api.materialsproject.org/materials/summary/",
                                 params=params, headers={"X-API-KEY": key},
-                                timeout=(4, 16), allow_redirects=False)
+                                timeout=(4, timeout), allow_redirects=False)
         if response.status_code in (401, 403):
             return None, ({"error": "Materials Project rejected the server API key."}, 502)
         if response.status_code == 429:
@@ -634,17 +658,163 @@ PUBLIC_CATALOGS = {
 PUBLIC_ID = re.compile(r"[A-Za-z0-9_.:+-]{1,180}")
 
 
-def optimade_query(provider, filter_expression, limit, offset=0, cursor=""):
-    params = {"filter": filter_expression, "page_limit": limit}
+COMBINED_QUERY = re.compile(r"[A-Za-z0-9_.:+() -]{1,180}")
+COMBINED_PAGE = 100
+GEOMETRY_FIELDS = "chemical_formula_reduced,lattice_vectors,cartesian_site_positions,species_at_sites,species"
+
+
+def query_composition(query):
+    """Return the composition a search names, or None when it is a record ID or a name."""
+    from pymatgen.core import Composition
+
+    if not query or ":" in query or "-" in query or query.isdigit():
+        return None
+    try:
+        return Composition(query, strict=True).reduced_composition
+    except (ValueError, TypeError):
+        return None
+
+
+def optimade_filter(provider, query, symbols, tier=None):
+    filters = []
+    composition = query_composition(query)
+    if composition is not None:
+        aflow = provider == "aflow"
+        formula = "".join(symbol + (f"{amount:g}" if aflow or amount != 1 else "")
+                          for symbol, amount in sorted(composition.get_el_amt_dict().items()))
+        property_name = "chemical_formula_descriptive" if aflow else "chemical_formula_reduced"
+        filters.append(f'{property_name}="{formula}"')
+    elif query:
+        filters.append(f'id="{query}"')
+    if symbols:
+        filters.append("elements HAS ALL " + ",".join(f'"{symbol}"' for symbol in symbols))
+    if tier is not None:
+        filters.append(f"nelements>={tier}" if tier == LAST_TIER else f"nelements={tier}")
+    if filters and provider == "nomad":
+        filters.append("nperiodic_dimensions=3")
+    return " AND ".join(filters)
+
+
+def id_source(query):
+    """Guess which catalog a record ID belongs to, so other catalogs are not asked for it."""
+    if MP_ID.fullmatch(query):
+        return "mp"
+    if query.startswith("aflow:"):
+        return "aflow"
+    if re.fullmatch(r"agm\d+", query):
+        return "alexandria"
+    if query.isdigit():
+        return "oqmd"
+    return "nomad"
+
+
+# Element searches fetch pure elements first, then two-element compounds and so on,
+# reading up to TIER_PAGES pages of each; LAST_TIER holds everything larger. One batch
+# moves on through the tiers until it holds a page of records or has made MAX_CALLS requests.
+TIER_PAGES = 2
+LAST_TIER = 6
+MAX_CALLS = 4
+
+
+def closest_first(search_page):
+    """Wrap ``search_page(query, symbols, paging, tier)``, which returns (records, next paging or None)."""
+    def search(query, symbols, cursor):
+        state = dict(parse_qsl(cursor))
+        if query:
+            records, paging = search_page(query, symbols, state, None)
+            return records, urlencode(paging or {})
+        tier = int(state.pop("tier", max(1, len(symbols))))
+        tier_pages = int(state.pop("tier_pages", 0))
+        found = []
+        for _ in range(MAX_CALLS):
+            records, paging = search_page(query, symbols, state, tier)
+            found += records
+            tier_pages += 1
+            if paging and tier_pages < TIER_PAGES:
+                state = paging
+            elif tier >= LAST_TIER:
+                return found, ""
+            else:
+                tier, tier_pages, state = tier + 1, 0, {}
+            if len(found) >= COMBINED_PAGE:
+                break
+        return found, urlencode({"tier": tier, "tier_pages": tier_pages, **state})
+    return search
+
+
+def search_mp(query, symbols, paging, tier):
+    from pymatgen.core import Structure
+
+    if not get_secret("MP_API_KEY"):
+        raise Skipped("No API key is configured on the server.")
+    composition = query_composition(query)
+    if query and composition is None and id_source(query) != "mp":
+        raise Skipped("Not searched: this is not a Materials Project ID.")
+    skip = int(paging.get("skip", 0))
+    params = {"_fields": "material_id,formula_pretty,structure", "_limit": COMBINED_PAGE, "_skip": skip,
+              "_sort_fields": "material_id"}
+    if composition is not None:
+        params["formula"] = composition.reduced_formula
+    elif query:
+        params["material_ids"] = query
+    if symbols:
+        params["elements"] = ",".join(symbols)
+    if tier is not None:
+        params["nelements_min"] = tier
+        if tier < LAST_TIER:
+            params["nelements_max"] = tier
+    data, error = mp_summary(params, timeout=60)
+    if error:
+        raise SourceError(error[0]["error"])
+    records = []
+    for doc in data["data"]:
+        try:
+            structure = Structure.from_dict(doc["structure"])
+        except (KeyError, ValueError, TypeError, IndexError):
+            structure = None
+        records.append(make_record("mp", doc["material_id"], doc.get("formula_pretty"), structure))
+    end = skip + len(records)
+    total = (data.get("meta") or {}).get("total_doc", end)
+    return records, {"skip": end} if records and end < total else None
+
+
+def search_optimade(provider, query, symbols, paging, tier):
+    if query and query_composition(query) is None and (id_source(query) != provider or not PUBLIC_ID.fullmatch(query)):
+        raise Skipped("Not searched: this is not a record ID from this catalog.")
+    # OQMD routinely takes 40 seconds to answer.
+    data, error = optimade_query(provider, optimade_filter(provider, query, symbols, tier), COMBINED_PAGE,
+                                 fields=GEOMETRY_FIELDS, paging=paging, timeout=90)
+    if error:
+        raise SourceError("This catalog did not answer the search.")
+    records = []
+    for doc in data["data"]:
+        structure, _ = structure_from_record(provider, doc)
+        formula = (doc.get("attributes") or {}).get("chemical_formula_reduced")
+        records.append(make_record(provider, str(doc["id"]), formula, structure))
+    next_link = (data.get("links") or {}).get("next")
+    if isinstance(next_link, dict):
+        next_link = next_link.get("href")
+    # AFLOW supplies a next link even after its last page.
+    if isinstance(next_link, str) and records and (data.get("meta") or {}).get("more_data_available") is not False:
+        return records, {key: value for key, value in parse_qsl(urlsplit(next_link).query)
+                         if key in {"page_offset", "page_number", "page_after", "page_cursor", "page_above"}}
+    return records, None
+
+
+def optimade_query(provider, filter_expression, limit, offset=0, cursor="",
+                   fields="chemical_formula_reduced", paging=None, timeout=15):
+    params = {"filter": filter_expression, "page_limit": limit, **(paging or {})}
     if cursor:
         params["page_after"] = cursor
+    elif offset and provider == "aflow":
+        params["page_number"] = offset // limit + 1
     elif offset:
         params["page_offset"] = offset
     if limit > 1:
-        params["response_fields"] = "chemical_formula_reduced"
+        params["response_fields"] = fields
     try:
         response = requests.get(PUBLIC_CATALOGS[provider] + "/structures", params=params,
-                                timeout=(4, 15), allow_redirects=False)
+                                timeout=(4, timeout), allow_redirects=False)
         if response.status_code != 200:
             raise ValueError("Provider returned an unsuccessful response.")
         data = response.json()
@@ -656,13 +826,11 @@ def optimade_query(provider, filter_expression, limit, offset=0, cursor=""):
 
 
 def public_structure(provider, entry):
-    from pymatgen.core import Structure
-
     if entry in {".", ".."} or not PUBLIC_ID.fullmatch(entry):
         return None, ({"error": "Invalid catalog record ID."}, 400)
     try:
         response = requests.get(PUBLIC_CATALOGS[provider] + "/structures/" + quote(entry, safe=":"),
-                                timeout=(4, 15), allow_redirects=False)
+                                params={"response_fields": GEOMETRY_FIELDS}, timeout=(4, 15), allow_redirects=False)
         if response.status_code == 404:
             return None, ({"error": "This catalog record was not found."}, 404)
         if response.status_code != 200:
@@ -670,6 +838,12 @@ def public_structure(provider, entry):
         record = response.json()["data"]
     except (requests.RequestException, ValueError, KeyError):
         return None, ({"error": "This catalog could not load the requested crystal."}, 502)
+    return structure_from_record(provider, record)
+
+
+def structure_from_record(provider, record):
+    from pymatgen.core import Structure
+
     try:
         attributes = record["attributes"]
         lattice = attributes["lattice_vectors"]
@@ -681,6 +855,10 @@ def public_structure(provider, entry):
                                   zip(item["chemical_symbols"], item["concentration"])
                                   if element != "vacancy" and concentration > 0}
                    for item in (attributes.get("species") or [])}
+        if provider == "aflow":
+            # AFLOW reports each element's share of the whole crystal here, not its site occupancy.
+            species = {name: next(iter(contents)) if len(contents) == 1 else contents
+                       for name, contents in species.items()}
         occupancies = [species.get(name, name) for name in names]
         structure = Structure(lattice, occupancies, positions, coords_are_cartesian=True)
         return structure, None

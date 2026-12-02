@@ -22,6 +22,12 @@ Build from the repository root with `docker build -f web/Dockerfile -t masgent-w
 
 The GitHub repository stores the source. An HTTPS container host runs the server, authenticates requests and executes the simulation workers.
 
+## All sources search
+
+Choose **All sources** in the catalog list to search the bundled crystals, Materials Project, OQMD, AFLOW, Alexandria and NOMAD together. Results appear as each catalog answers; OQMD can take a minute. Records are combined when they have the same reduced formula and space group and pymatgen's `StructureMatcher` maps one onto the other with volumes per atom within 10%. Magnetic order is not compared. Each combined material keeps all its source records, and you choose which one to preview or simulate. Results are ordered closest first: fewest elements, then the simplest formula, then crystals found in the most sources.
+
+Searching an element, by typing its symbol or selecting it in the periodic table, lists materials that contain it. Each catalog is read in order of element count, pure elements first, up to 200 records per element count. A search reads 100 records per catalog. **Load more records** raises this in steps to 500. Crystals with more than 200 sites, or with unreadable geometry, are listed without being compared. Without `MP_API_KEY` the search covers the other catalogs. Record IDs are looked up only in the catalog they belong to.
+
 ## Materials Project and ML potentials
 
 Set `MP_API_KEY` as a host secret to enable the authenticated Materials Project catalog. Browse by formula, material ID, or periodic-table elements. Result pages fetch crystal coordinates on demand.

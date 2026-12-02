@@ -227,14 +227,14 @@ function ToolForm({ tool, examples, material, submit }) {
   return <form className="panel tool-form" onSubmit={run}>
     <div className="fields">{fields.map(field => {
       const value = values[field.name];
-      const options = field.kind === 'structure' ? (material ? [material, ...examples] : examples) : field.options;
+      const options = field.kind === 'structure' ? (material && !examples.includes(material) ? [material, ...examples] : examples) : field.options;
       let control;
       if (field.kind === 'folder') {
         control = null;
       } else if (options) {
         control = <select value={value} required={!uploads[field.name]} disabled={Boolean(uploads[field.name])} onChange={event => set(field.name, event.target.value)}>
           <option value="" disabled>Choose an option</option>
-          {options.map(option => <option key={option} value={option}>{option === material ? option.slice(option.indexOf(':') + 1) + ' · Imported crystal' : field.labels?.[option] ?? option}</option>)}
+          {options.map(option => <option key={option} value={option}>{option === material && !examples.includes(option) ? option.slice(option.indexOf(':') + 1) + ' · Imported crystal' : field.labels?.[option] ?? option}</option>)}
         </select>;
       } else if (field.type === 'bool') {
         control = <input type="checkbox" checked={Boolean(value)} onChange={event => set(field.name, event.target.checked)} />;
