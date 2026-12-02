@@ -1,189 +1,284 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
-import { CalculationResults } from './results.jsx';
-import { CrystalPreview, MaterialsExplorer } from './materials.jsx';
+import { api } from './api.js';
+import { WorkspaceContext } from './context.js';
+import { Icon, ToastProvider, groupIcons, navigate, useHashRoute, useInterval, useTheme, useToast } from './ui.jsx';
+import { Dashboard } from './pages/dashboard.jsx';
+import { ToolsPage } from './pages/tools.jsx';
+import { Library } from './pages/library.jsx';
+import { Assistant } from './pages/assistant.jsx';
+import { SystemPage, HelpPage } from './pages/system.jsx';
+import { MaterialsExplorer } from './materials.jsx';
 
-async function api(path, body) {
-  const response = await fetch('/api' + path, body === undefined ? {} : {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Masgent-Request': '1' },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) {
-    const details = await response.json().catch(() => ({}));
-    const error = new Error(details.error || `Request failed (${response.status}).`);
-    error.status = response.status;
-    throw error;
-  }
-  return response.json();
-}
+try {
+  document.documentElement.dataset.theme = localStorage.getItem('masgent-theme') ||
+    (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+} catch { /* storage unavailable */ }
 
 function App() {
   const [authenticated, setAuthenticated] = useState(null);
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [theme, toggleTheme] = useTheme();
+
   useEffect(() => {
-    api('/session').then(data => setAuthenticated(data.authenticated)).catch(error => setError(error.message));
+    api('/session').then(data => setAuthenticated(data.authenticated))
+      .catch(() => { setAuthenticated(false); setError('Cannot reach the Masgent server. Check that it is running.'); });
   }, []);
 
-  async function signIn(event) {
-    event.preventDefault();
-    const password = new FormData(event.currentTarget).get('password');
-    setBusy(true);
-    setError('');
-    try {
-      await api('/session', { password });
-      setAuthenticated(true);
-    } catch (error) {
-      setError(error.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const signOut = async () => {
-    try {
-      await api('/logout', {});
-      setAuthenticated(false);
-    } catch (error) {
-      if (error.status === 401) setAuthenticated(false);
-      else setError(error.message);
-    }
-  };
-
   if (authenticated) {
-    return <Workspace signOut={signOut} sessionEnded={() => setAuthenticated(false)} globalError={error} />;
+    return <Workspace theme={theme} toggleTheme={toggleTheme}
+      signOut={async () => { await api('/logout', {}).catch(() => {}); setAuthenticated(false); }}
+      sessionEnded={() => { setAuthenticated(false); setError('Your session ended. Sign in again to continue.'); }} />;
+  }
+  return <SignIn checking={authenticated === null} initialError={error}
+    onSignedIn={() => { setError(''); setAuthenticated(true); }} theme={theme} toggleTheme={toggleTheme} />;
+}
+
+export function Brand({ compact }) {
+  return <div className="brand">
+    <span className="mark" aria-hidden="true">
+      <svg viewBox="0 0 32 32" width="22" height="22"><g fill="none" stroke="currentColor" strokeWidth="2.2">
+        <circle cx="16" cy="16" r="3.2" fill="currentColor" /><ellipse cx="16" cy="16" rx="13" ry="5.5" />
+        <ellipse cx="16" cy="16" rx="13" ry="5.5" transform="rotate(60 16 16)" /><ellipse cx="16" cy="16" rx="13" ry="5.5" transform="rotate(-60 16 16)" />
+      </g></svg>
+    </span>
+    {!compact && <span className="brand-text">Masgent<small>Materials Simulation Agent</small></span>}
+  </div>;
+}
+
+function SignIn({ checking, initialError, onSignedIn, theme, toggleTheme }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(initialError);
+  const [show, setShow] = useState(false);
+  useEffect(() => setError(initialError), [initialError]);
+
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true); setError('');
+    try {
+      await api('/session', { password: new FormData(event.currentTarget).get('password') });
+      onSignedIn();
+    } catch (err) { setError(err.message); } finally { setBusy(false); }
   }
 
   return <main className="lock-screen">
-    <div className="sign-in panel">
+    <div className="lock-orbits" aria-hidden="true"><span /><span /><span /></div>
+    <button className="icon-button theme-corner" onClick={toggleTheme} aria-label="Toggle colour theme">
+      <Icon name={theme === 'dark' ? 'sun' : 'moon'} /></button>
+    <div className="sign-in card rise">
       <Brand />
-      <h1>Sign in to Masgent</h1>
-      {authenticated === null && !error && <p role="status">Checking your session…</p>}
-      {authenticated === false && <form onSubmit={signIn}>
-        <label>Workspace password<input name="password" type="password" autoComplete="current-password" required /></label>
-        <button className="primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
-      </form>}
-      {error && <p className="error" role="alert">{error}</p>}
+      <h1>Welcome back</h1>
+      <p className="muted">Sign in to build crystals, prepare VASP workflows, run ML potentials and analyse results.</p>
+      {checking ? <div className="sign-in-check"><span className="spinner" /> Checking your session…</div> :
+        <form onSubmit={submit}>
+          <label className="field">Workspace password
+            <span className="input-affix">
+              <input name="password" type={show ? 'text' : 'password'} autoComplete="current-password" required autoFocus />
+              <button type="button" className="affix-button" onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button>
+            </span>
+          </label>
+          <button className="btn btn-primary btn-block" disabled={busy}>
+            {busy ? <><span className="spinner spinner-light" /> Signing in…</> : <>Sign in <Icon name="arrowRight" size={16} /></>}
+          </button>
+        </form>}
+      {error && <p className="alert alert-error" role="alert"><Icon name="alert" size={16} /> {error}</p>}
     </div>
   </main>;
 }
 
-function Brand() {
-  return <div className="brand"><span className="mark" aria-hidden="true">M</span><span>Masgent<small>Materials Simulation Agent</small></span></div>;
-}
-
-function Workspace({ signOut, sessionEnded, globalError }) {
+function Workspace({ signOut, sessionEnded, theme, toggleTheme }) {
+  const toast = useToast();
+  const route = useHashRoute();
   const [catalog, setCatalog] = useState(null);
-  const [toolId, setToolId] = useState('');
-  const [mode, setMode] = useState('explorer');
-  const [preview, setPreview] = useState('');
-  const [material, setMaterial] = useState('');
-  const [runId, setRunId] = useState('');
   const [runs, setRuns] = useState([]);
-  const [run, setRun] = useState(null);
-  const [error, setError] = useState('');
-  const reportError = error => error.status === 401 ? sessionEnded() : setError(error.message);
+  const [material, setMaterial] = useState('');
+  const [navOpen, setNavOpen] = useState(false);
+  const [palette, setPalette] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const statuses = useRef(null);
 
-  useEffect(() => {
-    api('/catalog').then(data => {
-      setCatalog(data);
-      setToolId(data.tools[0]?.id || '');
-    }).catch(reportError);
-  }, []);
+  const reportError = useCallback(error => {
+    if (error?.status === 401) sessionEnded();
+    else toast(error?.message || String(error), { tone: 'error' });
+  }, [sessionEnded, toast]);
 
-  useEffect(() => {
-    let active = true;
-    let timer;
-    async function refresh() {
-      try {
-        const [recent, selected] = await Promise.all([api('/runs'), runId ? api('/runs/' + runId) : null]);
-        if (!active) return;
-        setRuns(recent);
-        setRun(selected);
-        timer = setTimeout(refresh, 2000);
-      } catch (error) {
-        if (active) reportError(error);
-      }
-    }
-    refresh();
-    return () => { active = false; clearTimeout(timer); };
-  }, [runId]);
+  const loadCatalog = useCallback(() => {
+    setLoadError('');
+    api('/catalog').then(setCatalog).catch(error => {
+      if (error.status === 401) sessionEnded(); else setLoadError(error.message);
+    });
+  }, [sessionEnded]);
+  useEffect(loadCatalog, [loadCatalog]);
 
-  async function submit(params) {
-    setError('');
+  const refreshRuns = useCallback(async () => {
     try {
-      const result = await api('/runs', { tool: toolId, params });
-      setRun(null);
-      setRunId(result.run_id);
-      setMode('results');
+      const data = await api('/runs?limit=200');
+      const previous = statuses.current;
+      const next = Object.fromEntries(data.items.map(run => [run.run_id, run.status]));
+      if (previous) {
+        for (const run of data.items) {
+          const before = previous[run.run_id];
+          if (['queued', 'running'].includes(before) && !['queued', 'running'].includes(run.status)) {
+            const tone = run.status === 'succeeded' ? 'success' : run.status === 'failed' ? 'error' : 'info';
+            toast(`${run.label || run.tool_title} ${run.status}.`, { tone, duration: 7000,
+              action: { label: 'View', run: () => navigate('results', run.run_id) } });
+          }
+        }
+      }
+      statuses.current = next;
+      setRuns(data.items);
     } catch (error) {
-      reportError(error);
+      if (error.status === 401) sessionEnded();
     }
+  }, [sessionEnded, toast]);
+  useEffect(() => { refreshRuns(); }, [refreshRuns]);
+  const active = runs.filter(run => ['queued', 'running'].includes(run.status)).length;
+  useInterval(refreshRuns, active ? 2000 : 8000);
+
+  useEffect(() => {
+    const onKey = event => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); setPalette(open => !open); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  useEffect(() => setNavOpen(false), [route.join('/')]);
+
+  const groups = useMemo(() => {
+    const seen = new Map();
+    for (const tool of catalog?.tools || []) {
+      if (!seen.has(tool.page)) seen.set(tool.page, { page: tool.page, title: tool.group, tools: [] });
+      seen.get(tool.page).tools.push(tool);
+    }
+    const order = ['build', 'defects', 'surfaces', 'vasp', 'workflows', 'mlp', 'mltoolkit'];
+    return [...seen.values()].sort((a, b) => order.indexOf(a.page) - order.indexOf(b.page));
+  }, [catalog]);
+
+  const workspace = useMemo(() => ({ catalog, groups, runs, refreshRuns, reportError, material, setMaterial, reloadCatalog: loadCatalog }),
+    [catalog, groups, runs, refreshRuns, reportError, material, loadCatalog]);
+
+  const [section = '', first, second] = route;
+  let page;
+  if (loadError) {
+    page = <div className="card center-card"><Icon name="alert" size={28} /><h2>Could not load the workspace</h2>
+      <p className="muted">{loadError}</p><button className="btn btn-primary" onClick={loadCatalog}>Try again</button></div>;
+  } else if (!catalog) {
+    page = <div className="page-loading"><span className="spinner spinner-lg" /><p>Loading workspace…</p></div>;
+  } else if (section === 'explorer') {
+    page = <MaterialsExplorer api={api} onError={reportError} useMaterial={id => {
+      setMaterial(id);
+      const mlp = catalog.tools.find(tool => tool.id === 'run_simulation_using_mlps');
+      toast('Crystal selected. Choose a tool to use it as input.', { tone: 'success' });
+      navigate('tools', mlp && !mlp.unavailable ? 'mlp' : 'build');
+    }} />;
+  } else if (section === 'tools') {
+    page = <ToolsPage page={first || groups[0]?.page} toolId={second} />;
+  } else if (section === 'results') {
+    page = <Library runId={first} />;
+  } else if (section === 'assistant') {
+    page = <Assistant />;
+  } else if (section === 'system') {
+    page = <SystemPage />;
+  } else if (section === 'help') {
+    page = <HelpPage />;
+  } else {
+    page = <Dashboard />;
   }
 
-  const simulationTool = catalog?.tools.find(item => item.id === 'run_simulation_using_mlps');
-  const tool = catalog?.tools.find(item => item.id === toolId);
-  const groups = [...new Set(catalog?.tools.map(item => item.group))];
+  const link = (target, label, icon, extra) => {
+    const current = target === '' ? section === '' : section + (section === 'tools' ? '/' + (first || groups[0]?.page) : '') === target;
+    return <a href={'#/' + target} className="nav-link" aria-current={current ? 'page' : undefined}>
+      <Icon name={icon} /><span>{label}</span>{extra}
+    </a>;
+  };
 
-  return <div className="shell">
-    <aside>
-      <Brand />
-      <nav aria-label="Workspace">
-        <button className="nav-button" aria-current={mode === 'explorer' ? 'page' : undefined}
-          onClick={() => setMode('explorer')}>Materials explorer</button>
-        {groups.map(group => <button key={group} className="nav-button"
-          aria-current={mode === 'tools' && tool?.group === group ? 'page' : undefined}
-          onClick={() => { if (tool?.group !== group) setToolId(catalog.tools.find(item => item.group === group).id); setMode('tools'); }}>
-          {group}
-        </button>)}
-        <button className="nav-button" aria-current={mode === 'results' ? 'page' : undefined}
-          onClick={() => setMode('results')}>Results library</button>
-      </nav>
-      <button className="secondary" onClick={signOut}>Sign out</button>
-    </aside>
-    <main className="workspace">
-      {(error || globalError) && <p className="error" role="alert">{error || globalError}</p>}
-      {mode === 'explorer' && <MaterialsExplorer api={api} onError={reportError} useMaterial={id => {
-        setMaterial(id);
-        if (simulationTool && !simulationTool.unavailable) setToolId(simulationTool.id);
-        setMode('tools');
-      }} />}
-      {mode === 'tools' && tool && <>
-        <header><p className="group">{tool.group}</p><h1>{tool.title}</h1><p>{tool.description}</p></header>
-        <div className="workflow-tabs" role="group" aria-label={tool.group + ' workflows'}>
-          {catalog.tools.filter(item => item.group === tool.group).map(item => <button key={item.id}
-            aria-pressed={item.id === toolId} onClick={() => setToolId(item.id)}>{item.title}</button>)}
+  return <WorkspaceContext.Provider value={workspace}>
+    <div className={'shell' + (navOpen ? ' nav-open' : '')}>
+      <aside className="sidebar">
+        <div className="sidebar-head"><Brand />
+          <button className="icon-button only-mobile" aria-label="Close menu" onClick={() => setNavOpen(false)}><Icon name="close" /></button>
         </div>
-        {tool.unavailable ? <p className="panel">{tool.unavailable}</p> :
-          <ToolForm key={tool.id} tool={tool} examples={catalog.examples} material={material} submit={submit} />}
-      </>}
-      {mode === 'results' && <section className="panel runs" aria-label="Results library">
-        <h2>Results library</h2>
-        {runs.length ? <ul>{runs.map(item => <li key={item.run_id}>
-          <button className="run-row" aria-pressed={runId === item.run_id} onClick={() => {
-            if (item.run_id !== runId) { setRun(null); setRunId(item.run_id); }
-          }}><span>{item.tool_title}</span><span className="status">{item.status}</span></button>
-        </li>)}</ul> : <p>Completed and active runs appear here.</p>}
-        {run && <div className="result">
-          <h3>{run.title} <span className="status">{run.status}</span></h3>
-          {run.message && <p>{run.message}</p>}
-          {['queued', 'running'].includes(run.status) && <button className="secondary"
-            onClick={() => api('/runs/' + runId + '/cancel', {}).catch(reportError)}>Cancel run</button>}
-          {!['queued', 'running'].includes(run.status) && <CalculationResults key={runId} run={run} api={api} onError={reportError} />}
-          {run.files.length > 0 && <ul aria-label="Output files">{run.files.map(file => {
-            const path = file.split('/').map(encodeURIComponent).join('/');
-            const canPreview = /(?:^|\/)(?:POSCAR|CONTCAR)(?:_[^/]+)?$|\.(?:vasp|poscar|cif)$/i.test(file);
-            return <li key={file} className="result-file">
-              <a href={`/api/runs/${runId}/files/${path}`}>{file}</a>
-              {canPreview && <button className="secondary" onClick={() => setPreview(`/runs/${runId}/structure/${path}`)}>View in 3D</button>}
-            </li>;
-          })}</ul>}
-          {preview.startsWith(`/runs/${runId}/structure/`) && <CrystalPreview key={preview} endpoint={preview} api={api} onError={reportError} />}
-        </div>}
-      </section>}
-    </main>
+        <nav aria-label="Workspace">
+          {link('', 'Dashboard', 'home')}
+          {link('explorer', 'Materials explorer', 'atom')}
+          <p className="nav-heading">Simulation tools</p>
+          {groups.map(group => <React.Fragment key={group.page}>{link('tools/' + group.page, group.title, groupIcons[group.page] || 'sparkle',
+            <span className="nav-count">{group.tools.filter(tool => !tool.unavailable).length}</span>)}</React.Fragment>)}
+          <p className="nav-heading">Workspace</p>
+          {link('results', 'Results library', 'folder', active ? <span className="nav-live">{active}</span> : null)}
+          {link('assistant', 'AI assistant', 'chat')}
+          {link('system', 'System status', 'gauge')}
+          {link('help', 'Help & guide', 'help')}
+        </nav>
+        <button className="nav-link nav-signout" onClick={signOut}><Icon name="logout" /><span>Sign out</span></button>
+      </aside>
+      <div className="scrim" onClick={() => setNavOpen(false)} aria-hidden="true" />
+      <div className="main-column">
+        <header className="topbar">
+          <button className="icon-button only-mobile" aria-label="Open menu" onClick={() => setNavOpen(true)}><Icon name="menu" /></button>
+          <button className="search-trigger" onClick={() => setPalette(true)}>
+            <Icon name="search" size={16} /><span>Search tools, pages and runs…</span><kbd>Ctrl K</kbd>
+          </button>
+          <div className="topbar-actions">
+            {active > 0 && <a className="live-chip" href="#/results"><span className="pulse-dot" />{active} active</a>}
+            <button className="icon-button" onClick={toggleTheme} aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              title="Toggle theme"><Icon name={theme === 'dark' ? 'sun' : 'moon'} /></button>
+          </div>
+        </header>
+        <main className="workspace" id="main">
+          <div className="page-transition" key={section + '/' + (section === 'tools' ? first : '')}>{page}</div>
+        </main>
+      </div>
+      {palette && <CommandPalette close={() => setPalette(false)} groups={groups} runs={runs} toggleTheme={toggleTheme} />}
+    </div>
+  </WorkspaceContext.Provider>;
+}
+
+function CommandPalette({ close, groups, runs, toggleTheme }) {
+  const [query, setQuery] = useState('');
+  const [index, setIndex] = useState(0);
+  const listRef = useRef(null);
+  const items = useMemo(() => {
+    const pages = [
+      ['Dashboard', 'home', ''], ['Materials explorer', 'atom', 'explorer'], ['Results library', 'folder', 'results'],
+      ['AI assistant', 'chat', 'assistant'], ['System status', 'gauge', 'system'], ['Help & guide', 'help', 'help'],
+    ].map(([label, icon, target]) => ({ label, icon, hint: 'Page', run: () => navigate(target) }));
+    const tools = groups.flatMap(group => group.tools.map(tool => ({
+      label: tool.title, icon: groupIcons[group.page] || 'sparkle', hint: group.title + (tool.unavailable ? ' · unavailable' : ''),
+      terms: [tool.description, ...(tool.keywords || [])].join(' '), run: () => navigate('tools', group.page, tool.id),
+    })));
+    const recent = runs.slice(0, 30).map(run => ({ label: run.label || run.tool_title, icon: 'clock', hint: 'Run · ' + run.status,
+      terms: run.run_id, run: () => navigate('results', run.run_id) }));
+    return [...pages, ...tools, { label: 'Toggle light / dark theme', icon: 'moon', hint: 'Action', run: toggleTheme }, ...recent];
+  }, [groups, runs, toggleTheme]);
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = items.filter(item => words.every(word => (item.label + ' ' + item.hint + ' ' + (item.terms || '')).toLowerCase().includes(word))).slice(0, 40);
+  useEffect(() => setIndex(0), [query]);
+  useEffect(() => { listRef.current?.children[index]?.scrollIntoView({ block: 'nearest' }); }, [index]);
+  const choose = item => { close(); item.run(); };
+
+  return <div className="modal-backdrop palette-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) close(); }}>
+    <div className="palette" role="dialog" aria-modal="true" aria-label="Command palette">
+      <div className="palette-input"><Icon name="search" />
+        <input autoFocus placeholder="Type a tool, page, keyword or run…" value={query} onChange={event => setQuery(event.target.value)}
+          role="combobox" aria-expanded="true" aria-controls="palette-list"
+          onKeyDown={event => {
+            if (event.key === 'ArrowDown') { event.preventDefault(); setIndex(i => Math.min(i + 1, matches.length - 1)); }
+            if (event.key === 'ArrowUp') { event.preventDefault(); setIndex(i => Math.max(i - 1, 0)); }
+            if (event.key === 'Enter' && matches[index]) choose(matches[index]);
+            if (event.key === 'Escape') close();
+          }} />
+        <kbd>Esc</kbd>
+      </div>
+      <ul className="palette-list" id="palette-list" role="listbox" ref={listRef}>
+        {matches.map((item, i) => <li key={item.label + item.hint + i} role="option" aria-selected={i === index}
+          onMouseEnter={() => setIndex(i)} onClick={() => choose(item)}>
+          <Icon name={item.icon} size={16} /><span>{item.label}</span><small>{item.hint}</small>
+        </li>)}
+        {!matches.length && <li className="palette-empty">No matches for “{query}”.</li>}
+      </ul>
+    </div>
   </div>;
 }
 
@@ -271,4 +366,4 @@ function encodeFile(file) {
   });
 }
 
-createRoot(document.getElementById('root')).render(<App />);
+createRoot(document.getElementById('root')).render(<ToastProvider><App /></ToastProvider>);

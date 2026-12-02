@@ -1,4 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { Icon, EmptyState, Skeleton } from './ui.jsx';
+import { ApiKeyForm } from './pages/apikey.jsx';
+import { CrystalCanvas, atomColor } from './viewer.jsx';
 
 const elementData = 'H:Hydrogen|He:Helium|Li:Lithium|Be:Beryllium|B:Boron|C:Carbon|N:Nitrogen|O:Oxygen|F:Fluorine|Ne:Neon|Na:Sodium|Mg:Magnesium|Al:Aluminum|Si:Silicon|P:Phosphorus|S:Sulfur|Cl:Chlorine|Ar:Argon|K:Potassium|Ca:Calcium|Sc:Scandium|Ti:Titanium|V:Vanadium|Cr:Chromium|Mn:Manganese|Fe:Iron|Co:Cobalt|Ni:Nickel|Cu:Copper|Zn:Zinc|Ga:Gallium|Ge:Germanium|As:Arsenic|Se:Selenium|Br:Bromine|Kr:Krypton|Rb:Rubidium|Sr:Strontium|Y:Yttrium|Zr:Zirconium|Nb:Niobium|Mo:Molybdenum|Tc:Technetium|Ru:Ruthenium|Rh:Rhodium|Pd:Palladium|Ag:Silver|Cd:Cadmium|In:Indium|Sn:Tin|Sb:Antimony|Te:Tellurium|I:Iodine|Xe:Xenon|Cs:Cesium|Ba:Barium|La:Lanthanum|Ce:Cerium|Pr:Praseodymium|Nd:Neodymium|Pm:Promethium|Sm:Samarium|Eu:Europium|Gd:Gadolinium|Tb:Terbium|Dy:Dysprosium|Ho:Holmium|Er:Erbium|Tm:Thulium|Yb:Ytterbium|Lu:Lutetium|Hf:Hafnium|Ta:Tantalum|W:Tungsten|Re:Rhenium|Os:Osmium|Ir:Iridium|Pt:Platinum|Au:Gold|Hg:Mercury|Tl:Thallium|Pb:Lead|Bi:Bismuth|Po:Polonium|At:Astatine|Rn:Radon|Fr:Francium|Ra:Radium|Ac:Actinium|Th:Thorium|Pa:Protactinium|U:Uranium|Np:Neptunium|Pu:Plutonium|Am:Americium|Cm:Curium|Bk:Berkelium|Cf:Californium|Es:Einsteinium|Fm:Fermium|Md:Mendelevium|No:Nobelium|Lr:Lawrencium|Rf:Rutherfordium|Db:Dubnium|Sg:Seaborgium|Bh:Bohrium|Hs:Hassium|Mt:Meitnerium|Ds:Darmstadtium|Rg:Roentgenium|Cn:Copernicium|Nh:Nihonium|Fl:Flerovium|Mc:Moscovium|Lv:Livermorium|Ts:Tennessine|Og:Oganesson';
 const elements = Object.fromEntries(elementData.split('|').map((entry, index) => {
@@ -25,9 +28,6 @@ const families = {
   'Noble gas': 'He Ne Ar Kr Xe Rn Og',
   'Post-transition': 'Al Ga In Sn Tl Pb Bi Po Nh Fl Mc Lv',
 };
-const colors = ['#1b72e7', '#ed724a', '#16a384', '#9765d9', '#ce476c', '#e2a234', '#4097a3'];
-const atomColors = { H: '#bfcadb', C: '#526076', N: '#2458cf', O: '#ed534e', Si: '#dbab72', Al: '#79a1c8', Cu: '#c77942', S: '#e4b838', Cl: '#42a768' };
-const atomColor = symbol => atomColors[symbol] || colors[(elements[symbol]?.number || 0) % colors.length];
 
 function family(symbol, row) {
   if (row === 7) return 'Lanthanide';
@@ -52,6 +52,7 @@ export function MaterialsExplorer({ api, onError, useMaterial }) {
   const [active, setActive] = useState(null);
   const [loading, setLoading] = useState(true);
   const [source, setSource] = useState('bundled');
+  const [hovered, setHovered] = useState(null);
   useEffect(() => {
     let current = true;
     api('/structures').then(items => {
@@ -66,20 +67,27 @@ export function MaterialsExplorer({ api, onError, useMaterial }) {
   const chosen = matching.find(entry => entry.index === active) || matching[0];
   const toggle = symbol => setSelected(current => current.includes(symbol)
     ? current.filter(item => item !== symbol) : [...current, symbol]);
+  const present = new Set(entries.flatMap(entry => entry.elements));
 
-  return <>
-    <header className="explorer-heading"><h1>Materials explorer</h1>
-      <p>Search crystal databases, inspect structures in 3D, and carry your selection into a calculation.</p>
+  return <div className="stack-lg">
+    <header className="page-head">
+      <span className="page-icon"><Icon name="atom" size={22} /></span>
+      <div><p className="eyebrow">Crystal databases</p><h1>Materials explorer</h1>
+        <p className="muted">Search crystal databases, inspect structures in 3D, and carry your selection into a calculation.</p></div>
     </header>
-    <section className="panel elements-panel" aria-label="Periodic table">
+    <section className="card elements-panel" aria-label="Periodic table">
       <div className="explorer-toolbar">
-        <label>Catalog<select value={source} onChange={event => { setSource(event.target.value); setQuery(''); }}>
-          {Object.entries(catalogs).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-        </select></label>
-        <label>Search<input type="search" placeholder={source !== 'bundled' ? 'Formula or record ID' : 'Formula or material name'} value={query}
-          onChange={event => setQuery(event.target.value)} /></label>
-        <button className="secondary clear-filters" disabled={!query && !selected.length}
-          onClick={() => { setSelected([]); setQuery(''); }}>Clear filters</button>
+        <div className="source-tabs" role="tablist" aria-label="Catalog">
+          {Object.entries(catalogs).map(([id, label]) => <button key={id} role="tab" aria-selected={source === id}
+            onClick={() => { setSource(id); setQuery(''); }}>{label}</button>)}
+        </div>
+        <div className="explorer-search">
+          <div className="input-icon"><Icon name="search" size={16} />
+            <input type="search" aria-label="Search" placeholder={source !== 'bundled' ? 'Formula (e.g. LiFePO4) or record ID' : 'Filter by formula or name'} value={query}
+              onChange={event => setQuery(event.target.value)} /></div>
+          <button className="btn btn-ghost btn-sm" disabled={!query && !selected.length}
+            onClick={() => { setSelected([]); setQuery(''); }}>Clear filters</button>
+        </div>
       </div>
       <div className="periodic-scroll"><div className="periodic-table">
         {periods.flatMap((period, row) => period.split(' ').map((symbol, column) => {
@@ -87,33 +95,42 @@ export function MaterialsExplorer({ api, onError, useMaterial }) {
           if (!element && symbol === '.') return <span key={row + ':' + column} aria-hidden="true" />;
           if (!element) return <span key={symbol} className="series-marker" title={symbol === 'Ln' ? 'Lanthanides' : 'Actinides'}>{symbol === 'Ln' ? '57–71' : '89–103'}</span>;
           const category = family(symbol, row);
-          return <button key={symbol} className={'element-tile ' + category.toLowerCase().replaceAll(' ', '-')}
+          const dim = source === 'bundled' && !present.has(symbol);
+          return <button key={symbol} className={'element-tile ' + category.toLowerCase().replaceAll(' ', '-') + (dim ? ' dim' : '')}
             type="button" title={element.name + ' · ' + category} aria-label={element.name + ' (' + symbol + ')'}
-            aria-pressed={selected.includes(symbol)} onClick={() => toggle(symbol)}>
+            aria-pressed={selected.includes(symbol)} onClick={() => toggle(symbol)}
+            onMouseEnter={() => setHovered({ ...element, category })} onMouseLeave={() => setHovered(null)}
+            onFocus={() => setHovered({ ...element, category })} onBlur={() => setHovered(null)}>
             <small>{element.number}</small><strong>{symbol}</strong>
           </button>;
         }))}
+        <div className="element-readout" aria-live="polite">
+          {hovered ? <><strong>{hovered.symbol}</strong><span>{hovered.name}<small>#{hovered.number} · {hovered.category}</small></span></>
+            : <span className="muted">Select elements to filter crystals that contain all of them.</span>}
+        </div>
       </div></div>
       {selected.length > 0 && <div className="element-filters" aria-label="Selected elements">
         {selected.map(symbol => <button key={symbol} onClick={() => toggle(symbol)}
-          aria-label={'Remove ' + elements[symbol].name}>{symbol} ×</button>)}
+          aria-label={'Remove ' + elements[symbol].name}>{symbol} <Icon name="close" size={12} /></button>)}
       </div>}
     </section>
     {source === 'all' ? <AllSources api={api} onError={onError} query={query} selected={selected} useMaterial={useMaterial} /> :
     source !== 'bundled' ? <OnlineCatalog key={source} source={source} api={api} onError={onError} query={query} selected={selected} useMaterial={useMaterial} /> :
     <div className="materials-layout">
-      <section className="panel material-list">
-        <h2>Matching structures <span className="count">{matching.length}</span></h2>
-        {loading && <p role="status">Loading examples…</p>}
-        {!loading && !matching.length && <p>No bundled structures match these filters.</p>}
-        {matching.map(entry => <button key={entry.index} className="material-row"
+      <section className="card material-list">
+        <h2>Example crystals <span className="count">{matching.length}</span></h2>
+        {loading && <Skeleton lines={5} />}
+        {!loading && !matching.length && <EmptyState icon="search" title="No matches"><p className="muted">No bundled structures match these filters.</p></EmptyState>}
+        <div className="material-rows">{matching.map(entry => <button key={entry.index} className="material-row"
           aria-pressed={chosen?.index === entry.index} onClick={() => setActive(entry.index)}>
           <strong>{entry.formula}</strong><span>{entry.name}</span>
-        </button>)}
+        </button>)}</div>
+        {chosen && <button className="btn btn-primary btn-block use-material" onClick={() => useMaterial(chosen.name)}>
+          <Icon name="play" size={14} /> Use {chosen.formula} in a tool</button>}
       </section>
       {chosen && <CrystalPreview key={chosen.index} endpoint={'/structures/' + chosen.index} api={api} onError={onError} />}
     </div>}
-  </>;
+  </div>;
 }
 
 function OnlineCatalog({ source, api, onError, query, selected, useMaterial }) {
@@ -153,30 +170,37 @@ function OnlineCatalog({ source, api, onError, query, selected, useMaterial }) {
     setRequest(newSearch ? { query: query.trim(), elements: selected.join(','), page, cursor: '' } :
       { ...request, page, cursor: cursors[page] || '' });
   }
+  const canSearch = Boolean(query.trim() || selected.length);
 
   return <div className="materials-layout">
-    <section className="panel material-list">
+    <section className="card material-list">
       <h2>{catalogs[source]}</h2>
       <a className="catalog-source" href={catalogLinks[source]} target="_blank" rel="noreferrer">Source and citation ↗</a>
-      {status === false && <p>Add a Materials Project API key in the server configuration to search the online catalog.</p>}
-      {status === true && <button className="primary" disabled={!query.trim() && !selected.length}
-        onClick={() => search(0, true)}>Search catalog</button>}
-      {request && !response && !error && <p role="status">Searching {catalogs[source]}…</p>}
-      {error && <p className="error" role="alert">{error}</p>}
-      {response && <p>{Number.isFinite(response.total) ? response.total.toLocaleString() + ' matches' : `Page ${request.page + 1} · ${response.items.length} records`}</p>}
-      {response?.items.map(item => <button key={item.material_id} className="material-row"
+      {source === 'mp' && status !== null && <ApiKeyForm compact onChange={next => setStatus(next.configured)} />}
+      {status === true && <form onSubmit={event => { event.preventDefault(); if (canSearch) search(0, true); }}>
+        <button className="btn btn-primary btn-block" disabled={!canSearch || (request && !response && !error)}>
+          <Icon name="search" size={14} /> {canSearch ? `Search ${catalogs[source]}` : 'Type a formula or pick elements'}</button>
+      </form>}
+      {request && !response && !error && <Skeleton lines={5} />}
+      {error && <p className="alert alert-error" role="alert"><Icon name="alert" size={16} /> {error}</p>}
+      {response && <p className="muted small">{Number.isFinite(response.total) ? response.total.toLocaleString() + ' matches' : `Page ${request.page + 1} · ${response.items.length} records`}</p>}
+      {response && !response.items.length && <EmptyState icon="search" title="No records found" />}
+      <div className="material-rows">{response?.items.map(item => <button key={item.material_id} className="material-row"
         aria-pressed={item.material_id === chosen} onClick={() => setChosen(item.material_id)}>
         <strong>{item.formula_pretty}</strong><span>{item.material_id}</span>
-      </button>)}
-      {chosen && <button className="secondary use-material" onClick={() => useMaterial(source + ':' + chosen)}>Use {chosen} as simulation input</button>}
-      {response && <div className="viewer-toolbar">
-        <button type="button" disabled={request.page === 0} onClick={() => search(request.page - 1)}>Previous</button>
-        <button type="button" disabled={(typeof response.more === 'boolean' ? !response.more : (request.page + 1) * 25 >= response.total) || request.page >= 10000}
+      </button>)}</div>
+      {chosen && <button className="btn btn-primary btn-block use-material" onClick={() => useMaterial(source + ':' + chosen)}>
+        <Icon name="play" size={14} /> Use {chosen} in a tool</button>}
+      {response && <div className="pager">
+        <button type="button" className="btn btn-ghost btn-sm" disabled={request.page === 0} onClick={() => search(request.page - 1)}>Previous</button>
+        <span className="muted small">Page {request.page + 1}</span>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={(typeof response.more === 'boolean' ? !response.more : (request.page + 1) * 25 >= response.total) || request.page >= 10000}
           onClick={() => search(request.page + 1)}>Next</button>
       </div>}
     </section>
-    {chosen && <CrystalPreview key={chosen} endpoint={root + '/structure' + (source === 'mp' ? '/' : '?id=') + encodeURIComponent(chosen)}
-      api={api} onError={onError} />}
+    {chosen ? <CrystalPreview key={chosen} endpoint={root + '/structure' + (source === 'mp' ? '/' : '?id=') + encodeURIComponent(chosen)}
+      api={api} onError={onError} /> : <section className="card crystal-panel placeholder-panel">
+      <EmptyState icon="atom" title="No crystal selected"><p className="muted">Search the catalog, then pick a record to preview it in 3D.</p></EmptyState></section>}
   </div>;
 }
 
@@ -284,6 +308,7 @@ function AllSources({ api, onError, query, selected, useMaterial }) {
 export function CrystalPreview({ endpoint, api, onError }) {
   const [structure, setStructure] = useState(null);
   const [error, setError] = useState('');
+  const [stats, setStats] = useState(null);
   useEffect(() => {
     let current = true;
     api(endpoint).then(data => { if (current) setStructure(data); }).catch(error => {
@@ -293,123 +318,32 @@ export function CrystalPreview({ endpoint, api, onError }) {
     });
     return () => { current = false; };
   }, [endpoint]);
-  return <section className="panel crystal-panel">
-    <h2>{structure ? structure.formula + ' crystal structure' : 'Crystal structure'}</h2>
-    {error && <p className="error" role="alert">{error}</p>}
-    {!structure && !error && <p role="status">Loading crystal structure…</p>}
+  const counts = structure ? structure.sites.reduce((acc, site) => ({ ...acc, [site.element]: (acc[site.element] || 0) + 1 }), {}) : {};
+  const volume = structure ? Math.abs(det(structure.lattice)) : 0;
+  return <section className="card crystal-panel fade-in">
+    <h2>{structure ? <>{structure.formula} <span className="muted">crystal structure</span></> : 'Crystal structure'}</h2>
+    {error && <p className="alert alert-error" role="alert"><Icon name="alert" size={16} /> {error}</p>}
+    {!structure && !error && <div className="crystal-loading"><span className="spinner spinner-lg" /><p className="muted">Loading crystal structure…</p></div>}
     {structure && <>
-      <CrystalCanvas structure={structure} />
+      <CrystalCanvas structure={structure} onStats={setStats} />
       <div className="crystal-legend">
-        {[...new Set(structure.sites.map(site => site.element))].map(symbol => <span key={symbol}>
-          {symbol} · {elements[symbol]?.name || symbol}
+        {Object.entries(counts).map(([symbol, count]) => <span key={symbol}>
+          <i className="swatch" style={{ background: atomColor(symbol) }} />{symbol} · {elements[symbol]?.name || symbol} <small>×{count}</small>
         </span>)}
       </div>
+      {stats?.truncated && <p className="muted small">Large structure: only the first atoms are drawn in the viewer.</p>}
       <dl className="crystal-metrics">
         <div><dt>Sites</dt><dd>{structure.sites.length}</dd></div>
-        <div><dt>Lengths (Å)</dt><dd>{structure.lengths.map(n => n.toFixed(2)).join(' / ')}</dd></div>
-        <div><dt>Angles (°)</dt><dd>{structure.angles.map(n => n.toFixed(1)).join(' / ')}</dd></div>
+        <div><dt>a / b / c (Å)</dt><dd>{structure.lengths.map(n => n.toFixed(3)).join(' / ')}</dd></div>
+        <div><dt>α / β / γ (°)</dt><dd>{structure.angles.map(n => n.toFixed(2)).join(' / ')}</dd></div>
+        <div><dt>Volume (Å³)</dt><dd>{volume.toFixed(2)}</dd></div>
+        <div><dt>Density (atoms/Å³)</dt><dd>{volume ? (structure.sites.length / volume).toFixed(4) : '—'}</dd></div>
+        {stats && <div><dt>Bonds drawn</dt><dd>{stats.bonds}</dd></div>}
       </dl>
     </>}
   </section>;
 }
 
-const initialView = { tilt: 0.49, turn: -0.58, zoom: 1 };
-const edges = Array.from({ length: 8 }, (_, i) => [1, 2, 4].filter(bit => !(i & bit)).map(bit => [i, i | bit])).flat();
-
-function CrystalCanvas({ structure }) {
-  const ref = useRef(null);
-  const drag = useRef(null);
-  const [view, setView] = useState(initialView);
-  const [showCell, setShowCell] = useState(true);
-  const zoom = multiplier => setView(current => ({ ...current, zoom: Math.max(.35, Math.min(4, current.zoom * multiplier)) }));
-
-  useEffect(() => {
-    const canvas = ref.current;
-    const context = canvas.getContext('2d');
-    if (!context) return;
-    const corners = Array.from({ length: 8 }, (_, i) => [0, 1, 2].map(axis =>
-      structure.lattice.reduce((sum, vector, n) => sum + ((i >>> n) & 1) * vector[axis], 0)));
-    const center = corners[7].map(value => value / 2);
-    const radius = Math.max(...corners.map(point => Math.hypot(...point.map((value, i) => value - center[i]))), 1);
-    const redraw = () => {
-      const { width, height } = canvas.getBoundingClientRect();
-      const dpr = window.devicePixelRatio || 1;
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
-      context.scale(dpr, dpr);
-      const scale = Math.min(width, height) * .40 * view.zoom / radius;
-      const cosX = Math.cos(view.tilt), sinX = Math.sin(view.tilt);
-      const cosY = Math.cos(view.turn), sinY = Math.sin(view.turn);
-      const project = point => {
-        const [x, y, z] = point.map((value, i) => value - center[i]);
-        const horizontal = x * cosY + z * sinY;
-        const depth = z * cosY - x * sinY;
-        return [width / 2 + scale * horizontal, height / 2 - scale * (y * cosX - depth * sinX), y * sinX + depth * cosX];
-      };
-      const projected = corners.map(project);
-      const atoms = structure.sites.map(site => ({ ...site, screen: project(site.position) }));
-      const lines = (showCell ? edges : []).map(([a, b]) => ({ a: projected[a], b: projected[b] }));
-      const draw = [
-        ...lines.map(line => ({ depth: (line.a[2] + line.b[2]) / 2, line })),
-        ...atoms.map(atom => ({ depth: atom.screen[2], atom })),
-      ].sort((a, b) => a.depth - b.depth);
-      for (const item of draw) {
-        context.beginPath();
-        if (item.line) {
-          const { a, b } = item.line;
-          context.strokeStyle = '#6b82a8';
-          context.lineWidth = 1.2;
-          context.moveTo(a[0], a[1]);
-          context.lineTo(b[0], b[1]);
-          context.stroke();
-        } else {
-          const { element, screen: [x, y] } = item.atom;
-          const size = Math.max(2, Math.min(22, scale * .22));
-          const light = context.createRadialGradient(x - size * .28, y - size * .35, 0, x, y, size);
-          light.addColorStop(0, '#f3f8ff');
-          light.addColorStop(.48, atomColor(element));
-          light.addColorStop(1, atomColor(element));
-          context.strokeStyle = '#344156';
-          context.lineWidth = .7;
-          context.fillStyle = light;
-          context.arc(x, y, size, 0, Math.PI * 2);
-          context.fill();
-          context.stroke();
-        }
-      }
-    };
-    const observer = new ResizeObserver(redraw);
-    observer.observe(canvas);
-    redraw();
-    return () => observer.disconnect();
-  }, [structure, view, showCell]);
-
-  return <>
-    <div className="crystal-stage">
-      <canvas ref={ref} tabIndex={0} aria-label="Interactive unit cell. Use arrow keys to rotate, or drag."
-        onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); drag.current = [event.clientX, event.clientY]; }}
-        onPointerMove={event => {
-          if (!drag.current) return;
-          const [x, y] = drag.current;
-          drag.current = [event.clientX, event.clientY];
-          setView(current => ({ ...current, tilt: current.tilt + (event.clientY - y) * .012,
-            turn: current.turn + (event.clientX - x) * .012 }));
-        }}
-        onLostPointerCapture={() => { drag.current = null; }}
-        onKeyDown={event => {
-          const movement = { ArrowLeft: [0, -.16], ArrowRight: [0, .16], ArrowUp: [-.16, 0], ArrowDown: [.16, 0] }[event.key];
-          if (!movement) return;
-          event.preventDefault();
-          setView(current => ({ ...current, tilt: current.tilt + movement[0], turn: current.turn + movement[1] }));
-        }}
-      />
-    </div>
-    <div className="viewer-toolbar">
-      <span>Drag or use arrow keys to rotate</span>
-      <button type="button" aria-label="Zoom in" onClick={() => zoom(1.2)}>+</button>
-      <button type="button" aria-label="Zoom out" onClick={() => zoom(1 / 1.2)}>−</button>
-      <button type="button" aria-pressed={showCell} onClick={() => setShowCell(!showCell)}>Unit cell</button>
-      <button type="button" onClick={() => setView(initialView)}>Reset view</button>
-    </div>
-  </>;
+function det(m) {
+  return m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
 }

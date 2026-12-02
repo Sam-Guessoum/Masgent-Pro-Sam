@@ -30,7 +30,7 @@ from core.catalog import PAGES
 from core.registry import form_fields, get_tool, validate
 from core.runner import RunManager
 from core.storage import Storage
-from core.settings import get_secret, load_settings
+from core.settings import get_secret, load_settings, mask, set_secret
 from core.paths import UnsafePathError
 
 MLP_TOOL = "run_simulation_using_mlps"
@@ -61,7 +61,20 @@ TOOLS = (
     "analyze_vasp_workflow_of_neb",
     "analyze_features_for_machine_learning",
     "reduce_dimensions_for_machine_learning",
+    "generate_vasp_inputs_hpc_slurm_script",
+    "generate_sqs_from_poscar",
+    "augment_data_for_machine_learning",
+    "design_model_for_machine_learning",
+    "train_model_for_machine_learning",
+    "retrain_model_for_machine_learning",
+    "model_prediction_for_AlMgSiSc",
+    "model_prediction_for_AlCoCrFeNi",
 )
+# Optional Python packages that individual tools need, keyed by the catalog's ``needs`` names.
+OPTIONAL_PACKAGES = {"torch": ("torch", "PyTorch"), "icet": ("icet", "icet"), "optuna": ("optuna", "Optuna")}
+EXAMPLE_FOLDER = "Masgent example outputs"
+ACTIVE_STATUSES = {"queued", "running"}
+RUN_ID = re.compile(r"[A-Za-z0-9_.-]{1,120}")
 
 
 def create_app():
@@ -82,6 +95,8 @@ def create_app():
         MAX_CONTENT_LENGTH=16 * 1024 * 1024,
     )
     storage = Storage(os.environ.get("MASGENT_WEB_DATA", "masgent_projects/web"))
+    # Keys pasted in the UI live in <data folder>/.env, which persists with the runs and is writable in Docker.
+    os.environ.setdefault("MASGENT_UI_CONFIG_DIR", str(storage.root))
     manager = RunManager(storage, max_concurrent=1, warm_spares=0)
     examples_list = [name for name in examples.STRUCTURES if examples.structure_path(name)]
     model_options = [name for name, package in MLP_PACKAGES.items() if find_spec("torch") and find_spec(package)]
@@ -93,7 +108,11 @@ def create_app():
         if tool == MLP_TOOL and not model_options:
             return "No ML-potential engine is installed. Deploy the Masgent server with CPU PyTorch and CHGNet enabled."
         if tool == "generate_vasp_poscar" and not get_secret("MP_API_KEY"):
-            return "Add MP_API_KEY in the host environment to enable this tool."
+            return "Add your Materials Project API key to enable this tool."
+        missing = [label for need, (package, label) in OPTIONAL_PACKAGES.items()
+                   if need in ui.needs and not find_spec(package)]
+        if missing:
+            return f"Install {' and '.join(missing)} on the server to enable this tool."
         if "PSP" in ui.needs:
             psp_dir = load_settings().psp_dir or os.environ.get("PMG_VASP_PSP_DIR")
             if not psp_dir or not Path(psp_dir).is_dir():
@@ -103,6 +122,12 @@ def create_app():
     def field_options(field):
         if field.ui.kind == "csv":
             return [name for name in examples.ML_FILES if name.endswith(("compositions)", "properties)")) and examples.ml_path(name)]
+        if field.ui.kind == "file":
+            suffixes = tuple("." + ext for ext in (field.ui.extensions or []))
+            return [name for name in examples.ML_FILES
+                    if examples.ml_path(name) and examples.ml_path(name).name.endswith(suffixes)]
+        if field.ui.kind == "folder":
+            return [EXAMPLE_FOLDER] if field.ui.folder_kind and examples.analysis_example(field.ui.folder_kind) else None
         if field.name == "mlps_type":
             return model_options
         if field.name == "vasp_input_sets":
@@ -121,6 +146,8 @@ def create_app():
             return model_options[0]
         return field.default()
     attempt_lock = Lock()
+    key_lock = Lock()
+    key_attempts = []
     submit_lock = Lock()
     failures = []
 
@@ -169,24 +196,57 @@ def create_app():
         session.clear()
         return {"authenticated": False}
 
+    def preset_value(field, value):
+        """Translate catalog preset references into the values the web form offers."""
+        if isinstance(value, str):
+            prefix, _, name = value.partition(":")
+            if prefix in {"example", "example_ml"}:
+                return name
+            if prefix == "example_folder":
+                return EXAMPLE_FOLDER
+        return value
+
+    def tool_presets(tool, fields):
+        ui, _ = get_tool(tool)
+        names = {f.name: f for f in fields}
+        presets = []
+        for title, values in (ui.presets or {}).items():
+            converted = {key: preset_value(names[key], value) for key, value in values.items() if key in names}
+            presets.append({"name": title, "values": converted})
+        return presets
+
     @app.get("/api/catalog")
     def catalog():
         tools = []
         for tool, fields in fields_by_tool.items():
             ui, _ = get_tool(tool)
-            tools.append(dict(id=tool, title=ui.title, group=PAGES[ui.page][0], description=ui.summary,
+            tools.append(dict(id=tool, title=ui.title, group=PAGES[ui.page][0], page=ui.page, section=ui.section,
+                              description=ui.summary, help=ui.help, runtime=ui.runtime, cli=ui.cli,
+                              keywords=ui.keywords, presets=tool_presets(tool, fields),
                               unavailable=unavailable_reason(tool), fields=[
                 dict(name=f.name, label=f.ui.label or f.name, kind=f.ui.kind, type=f.spec.base_type,
                      default=field_default(f), options=field_options(f), labels=f.ui.option_labels,
+                     help=f.ui.help, placeholder=f.ui.placeholder, step=f.ui.step,
+                     structure_field=f.ui.structure_field,
                      min=field_bounds(tool, f)[0], max=field_bounds(tool, f)[1], required=f.spec.required)
                 for f in fields
             ]))
         return {"tools": tools, "examples": examples_list}
 
+    run_columns = ("run_id", "tool", "tool_title", "status", "created", "started", "ended",
+                   "duration_s", "label", "starred", "origin")
+
     @app.get("/api/runs")
     def list_runs():
-        rows, _ = storage.query_runs()
-        return jsonify([{key: row[key] for key in ("run_id", "tool_title", "status", "created")} for row in rows])
+        search = request.args.get("search", "").strip()[:80]
+        status = request.args.get("status", "")
+        statuses = [s for s in status.split(",") if s in {"queued", "running", "succeeded", "failed", "cancelled"}]
+        starred = True if request.args.get("starred") == "1" else None
+        trashed = request.args.get("trashed") == "1"
+        limit = min(max(request.args.get("limit", default=200, type=int), 1), 500)
+        rows, total = storage.query_runs(search=search, statuses=statuses or None, starred=starred,
+                                         trashed=trashed, limit=limit)
+        return jsonify({"items": [{key: row.get(key) for key in run_columns} for row in rows], "total": total})
 
     @app.post("/api/runs")
     def submit():
@@ -222,7 +282,8 @@ def create_app():
                     except (ValueError, TypeError, OSError, BadZipFile, UnsafePathError):
                         return {"error": f"Could not read the file supplied for {spec.ui.label or name}."}, 422
                     continue
-                if not isinstance(value, str):
+                spec = next(field for field in fields_by_tool[tool] if field.name == name) if name != "input_format" else None
+                if not isinstance(value, str) or spec is None or spec.ui.kind != "structure":
                     continue
                 provider, _, entry = value.partition(":")
                 if provider != "mp" and provider not in PUBLIC_CATALOGS:
@@ -245,31 +306,132 @@ def create_app():
                 if errors:
                     return {"error": " ".join(errors)}, 400
                 run_id = manager.submit(tool, params, device="cpu", origin="web")
+        # Keep the form values (never file contents) so the run can be repeated from the library.
+        form = {key: value for key, value in raw.items()
+                if key in {f.name for f in fields_by_tool[tool]} and not isinstance(value, dict)}
+        label = body.get("label") if isinstance(body.get("label"), str) else ""
+        try:
+            storage.update_meta(run_id, web_params=form, label=label.strip()[:120])
+        except (KeyError, OSError):
+            pass
         return {"run_id": run_id}, 201
+
+    def find_run(run_id):
+        if not RUN_ID.fullmatch(run_id):
+            abort(404)
+        try:
+            run = storage.get_run(run_id)
+        except (UnsafePathError, ValueError):
+            abort(404)
+        if run is None:
+            abort(404)
+        return run
 
     @app.get("/api/runs/<run_id>")
     def run_detail(run_id):
-        run = storage.get_run(run_id)
-        if run is None:
-            abort(404)
+        run = find_run(run_id)
         result = run.result() or {}
-        return {"run_id": run.run_id, "title": run.meta["tool_title"], "status": run.status,
-                "message": result.get("message"),
+        meta = run.meta
+        message = result.get("message") or meta.get("error")
+        if isinstance(message, str):
+            message = clean_paths(message)
+        return {"run_id": run.run_id, "tool": meta.get("tool"), "title": meta["tool_title"], "status": run.status,
+                "message": message, "error": meta.get("error"),
+                "created": meta.get("created"), "started": meta.get("started"), "ended": meta.get("ended"),
+                "duration_s": meta.get("duration_s"), "label": meta.get("label") or "",
+                "notes": meta.get("notes") or "", "starred": bool(meta.get("starred")),
+                "trashed": run.path.parent.name == ".trash", "params": meta.get("web_params"),
+                "queue_position": manager.queue_position(run.run_id),
                 "metrics": {key: value for key, value in result.items()
-                            if type(value) in (float, int) and math.isfinite(value)},
-                "files": [p.relative_to(run.files_dir).as_posix()
-                                                           for p in run.output_files()]}
+                            if type(value) in (float, int) and math.isfinite(value) and not key.startswith("_")},
+                "files": [p.relative_to(run.files_dir).as_posix() for p in run.output_files()]}
+
+    @app.get("/api/runs/<run_id>/log")
+    def run_log(run_id):
+        text = find_run(run_id).log_text(max_bytes=60_000)
+        return {"log": clean_paths(text)}
 
     @app.post("/api/runs/<run_id>/cancel")
     def cancel(run_id):
+        find_run(run_id)
         if not manager.cancel(run_id):
             abort(409)
         return {"cancelled": True}
 
+    @app.post("/api/runs/<run_id>/meta")
+    def update_run(run_id):
+        run = find_run(run_id)
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            abort(400)
+        fields = {}
+        if isinstance(body.get("starred"), bool):
+            fields["starred"] = body["starred"]
+        for key, limit in (("label", 120), ("notes", 4000)):
+            if isinstance(body.get(key), str):
+                fields[key] = body[key].strip()[:limit]
+        if not fields:
+            abort(400)
+        storage.update_meta(run.run_id, **fields)
+        return {"updated": True}
+
+    @app.post("/api/runs/<run_id>/trash")
+    def trash(run_id):
+        run = find_run(run_id)
+        if run.status in ACTIVE_STATUSES:
+            return {"error": "Cancel the run before deleting it."}, 409
+        storage.trash_run(run.run_id)
+        return {"trashed": True}
+
+    @app.post("/api/runs/<run_id>/restore")
+    def restore(run_id):
+        storage.restore_run(find_run(run_id).run_id)
+        return {"restored": True}
+
+    @app.post("/api/trash/empty")
+    def empty_trash():
+        return {"deleted": storage.purge_trash()}
+
+    @app.get("/api/runs/<run_id>/archive")
+    def archive(run_id):
+        run = find_run(run_id)
+        if run.status in ACTIVE_STATUSES:
+            return {"error": "The run is still in progress."}, 409
+        path, _ = storage.export_run_zip(run.run_id)
+        return send_file(path, as_attachment=True, download_name=f"{run.run_id}.zip", mimetype="application/zip")
+
+    @app.get("/api/system")
+    def system():
+        from core.runner import package_versions
+
+        psp_dir = load_settings().psp_dir or os.environ.get("PMG_VASP_PSP_DIR")
+        try:
+            usage = storage.usage_bytes()
+        except OSError:
+            usage = None
+        counts = {}
+        for row in storage.query_runs(limit=500)[0]:
+            counts[row["status"]] = counts.get(row["status"], 0) + 1
+        return {
+            "engines": model_options,
+            "packages": {label: bool(find_spec(package)) for package, label in OPTIONAL_PACKAGES.values()},
+            "materials_project": bool(get_secret("MP_API_KEY")),
+            "materials_project_key": key_state(),
+            "pseudopotentials": bool(psp_dir and Path(psp_dir).is_dir()),
+            "assistant": find_spec("pydantic_ai") is not None,
+            "versions": package_versions(),
+            "python": sys.version.split()[0],
+            "storage_bytes": usage,
+            "active_runs": len(manager.active_ids()),
+            "run_counts": counts,
+            "tools_total": len(fields_by_tool),
+            "tools_available": sum(1 for tool in fields_by_tool if not unavailable_reason(tool)),
+        }
+
+    register_assistant(app, manager, storage)
+
     def result_path(run_id, name):
-        run = storage.get_run(run_id)
-        if run is None:
-            abort(404)
+        run = find_run(run_id)
         for path in run.output_files():
             if not path.is_symlink() and path.relative_to(run.files_dir).as_posix() == name:
                 if path.resolve().is_relative_to(run.files_dir.resolve()):
@@ -376,9 +538,50 @@ def create_app():
         structure, error = public_structure(provider, request.args.get("id", ""))
         return error or geometry_payload(structure)
 
+    def key_state():
+        from core.settings import read_env_file
+
+        key = get_secret("MP_API_KEY")
+        saved = bool(read_env_file().get("MP_API_KEY"))
+        return {"configured": bool(key), "masked": mask(key) if key else None,
+                "source": ("saved" if saved else "environment") if key else None}
+
     @app.get("/api/materials-project/status")
     def materials_project_status():
-        return {"configured": bool(get_secret("MP_API_KEY"))}
+        return key_state()
+
+    @app.post("/api/materials-project/key")
+    def materials_project_set_key():
+        body = request.get_json(silent=True)
+        key = body.get("key") if isinstance(body, dict) else None
+        if not isinstance(key, str):
+            abort(400)
+        key = key.strip()
+        if not MP_KEY.fullmatch(key):
+            return {"error": "That does not look like a Materials Project API key. Copy it from materialsproject.org/api."}, 400
+        with key_lock:
+            now = monotonic()
+            key_attempts[:] = [when for when in key_attempts if now - when < 60]
+            if len(key_attempts) >= 6:
+                return {"error": "Too many attempts. Try again in a minute."}, 429
+            key_attempts.append(now)
+        try:
+            response = requests.get("https://api.materialsproject.org/materials/summary/",
+                                    params={"_limit": 1, "_fields": "material_id"}, headers={"X-API-KEY": key},
+                                    timeout=(4, 12), allow_redirects=False)
+        except requests.RequestException:
+            return {"error": "Could not reach Materials Project to check the key. Try again shortly."}, 502
+        if response.status_code in (401, 403):
+            return {"error": "Materials Project rejected this key. Check it and try again."}, 400
+        if response.status_code != 200:
+            return {"error": "Materials Project could not verify the key right now. Try again shortly."}, 502
+        set_secret("MP_API_KEY", key)
+        return key_state()
+
+    @app.post("/api/materials-project/key/remove")
+    def materials_project_remove_key():
+        set_secret("MP_API_KEY", None)
+        return key_state()
 
     @app.get("/api/materials-project/search")
     def materials_project_search():
@@ -440,6 +643,10 @@ def create_app():
     def homepage():
         return send_from_directory(WEB / "dist", "index.html")
 
+    @app.get("/favicon.svg")
+    def favicon():
+        return send_from_directory(WEB / "dist", "favicon.svg", mimetype="image/svg+xml")
+
     @app.get("/assets/<path:name>")
     def asset(name):
         return send_from_directory(WEB / "dist" / "assets", name)
@@ -447,13 +654,122 @@ def create_app():
     return app
 
 
+ABSOLUTE_RUN_PATH = re.compile(r"""(?:[A-Za-z]:)?[^\s"']*?[\\/]files[\\/]""")
+
+
+def clean_paths(text):
+    """Hide server directories so messages show only paths relative to the run's output folder."""
+    return ABSOLUTE_RUN_PATH.sub("", text.replace("{RUN}/files/", "").replace("{RUN}/", ""))
+
+
+def register_assistant(app, manager, storage):
+    """Chat endpoints around ``core.agent.ChatSession``; every tool call becomes a normal run."""
+    sessions = {}
+    lock = Lock()
+
+    def provider_table():
+        from core.agent import PROVIDERS
+
+        return PROVIDERS
+
+    def configured(spec):
+        return not spec["key"] or bool(get_secret(spec["key"]))
+
+    def chat_or_404(chat_id):
+        with lock:
+            chat = sessions.get(chat_id)
+        if chat is None:
+            abort(404)
+        return chat
+
+    def serialize(chat):
+        with chat._lock:
+            turns = [{"role": turn.role, "text": turn.text, "error": turn.error, "plan": turn.plan, "ts": turn.ts,
+                      "tools": [{"run_id": run.get("run_id"), "tool": run.get("tool"), "status": run.get("status")}
+                                for run in turn.tool_runs]} for turn in chat.turns]
+        return {"id": chat.id, "provider": chat.provider, "busy": chat.busy, "approved": chat.approved, "turns": turns}
+
+    @app.get("/api/assistant/providers")
+    def assistant_providers():
+        if find_spec("pydantic_ai") is None:
+            return {"available": False, "providers": []}
+        return {"available": True, "providers": [
+            {"name": name, "configured": configured(spec), "key": spec["key"], "note": spec.get("note")}
+            for name, spec in provider_table().items()]}
+
+    @app.post("/api/assistant/sessions")
+    def assistant_start():
+        if find_spec("pydantic_ai") is None:
+            return {"error": "Install pydantic-ai on the server to enable the assistant."}, 503
+        from core.agent import ChatSession
+
+        body = request.get_json(silent=True) or {}
+        provider = body.get("provider") if isinstance(body, dict) else None
+        table = provider_table()
+        if provider not in table:
+            abort(400)
+        if not configured(table[provider]):
+            return {"error": f"Set {table[provider]['key']} on the server to use {provider}."}, 503
+        chat = ChatSession(manager, storage, "default", provider)
+        with lock:
+            idle = [key for key, value in sessions.items() if not value.busy]
+            while len(sessions) >= 20 and idle:
+                sessions.pop(idle.pop(0))
+            if len(sessions) >= 20:
+                return {"error": "Too many active conversations. Try again shortly."}, 429
+            sessions[chat.id] = chat
+        return serialize(chat), 201
+
+    @app.get("/api/assistant/sessions/<chat_id>")
+    def assistant_state(chat_id):
+        return serialize(chat_or_404(chat_id))
+
+    @app.post("/api/assistant/sessions/<chat_id>/messages")
+    def assistant_send(chat_id):
+        chat = chat_or_404(chat_id)
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or not isinstance(body.get("text"), str):
+            abort(400)
+        text = body["text"].strip()[:8000]
+        if not text:
+            return {"error": "Write a message first."}, 400
+        try:
+            chat.submit(text, approve=body.get("approve") is True)
+        except RuntimeError as error:
+            return {"error": str(error)}, 409
+        return serialize(chat), 202
+
+    @app.post("/api/assistant/sessions/<chat_id>/cancel")
+    def assistant_cancel(chat_id):
+        chat_or_404(chat_id).cancel()
+        return {"cancelled": True}
+
+
 def validated_value(field, value, example_names, options, bounds):
     kind = field.ui.kind
     if kind in {"structure", "folder", "csv"} and isinstance(value, dict):
         if isinstance(value.get("upload"), str) and isinstance(value.get("filename"), str):
             return value
-    if kind == "csv" and isinstance(value, str) and value in options:
+    if kind in {"csv", "file"} and isinstance(value, str) and options and value in options:
         return "example_ml:" + value
+    if kind == "folder" and value == EXAMPLE_FOLDER and options and field.ui.folder_kind:
+        return "example_folder:" + field.ui.folder_kind
+    if kind == "sqs" and isinstance(value, dict) and 1 <= len(value) <= 12:
+        for site, mix in value.items():
+            if not (isinstance(site, str) and re.fullmatch(r"[A-Z][a-z]?", site) and isinstance(mix, dict)
+                    and 1 <= len(mix) <= 8):
+                raise ValueError(field.name)
+            if not all(isinstance(el, str) and re.fullmatch(r"[A-Z][a-z]?", el) and type(x) in (int, float)
+                       and math.isfinite(x) and 0 <= x <= 1 for el, x in mix.items()):
+                raise ValueError(field.name)
+            if abs(sum(mix.values()) - 1) > 1e-6:
+                raise ValueError(field.name)
+        return {site: {el: float(x) for el, x in mix.items()} for site, mix in value.items()}
+    if kind == "textarea" and isinstance(value, str) and 0 < len(value) <= 4000 and "\x00" not in value:
+        return value
+    if (kind is None and field.spec.base_type == "str" and not options and isinstance(value, str)
+            and re.fullmatch(r"[\w .:/@+=,()\-]{1,200}", value)):
+        return value
     if field.name == "formula" and isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9.()\-]{1,80}", value):
         return value
     if kind == "list_int" and isinstance(value, list) and 1 <= len(value) <= 24:
@@ -478,13 +794,17 @@ def validated_value(field, value, example_names, options, bounds):
         return value
     if field.spec.base_type == "bool" and type(value) is bool:
         return value
+    if field.name == "cutoffs" and isinstance(value, list) and 1 <= len(value) <= 4:
+        if all(type(n) in (float, int) and math.isfinite(n) and 1 <= n <= 20 for n in value):
+            return [float(n) for n in value]
+        raise ValueError(field.name)
     if kind == "list_float" and isinstance(value, list) and 4 <= len(value) <= 15:
         if all(type(n) in (float, int) and .7 <= n <= 1.3 for n in value) and len({f"{n:.3f}" for n in value}) == len(value):
             return value
     if type(value) in (float, int) and field.spec.base_type in {"int", "float", "number"}:
         low, high = bounds
         low = 0 if low is None else low
-        high = 100 if high is None else high
+        high = 1_000_000 if high is None else high
         if math.isfinite(value) and low <= value <= high and (field.spec.base_type != "int" or type(value) is int):
             return value
     raise ValueError(field.name)
@@ -520,6 +840,7 @@ def geometry_payload(structure):
 
 
 MP_ID = re.compile(r"(?:mp|mvc)-[A-Za-z0-9]{1,32}")
+MP_KEY = re.compile(r"[A-Za-z0-9_\-]{16,64}")
 
 
 def mp_summary(params, timeout=16):
