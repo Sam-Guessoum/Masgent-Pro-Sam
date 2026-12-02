@@ -260,48 +260,54 @@ function AllSources({ api, onError, query, selected, useMaterial }) {
     : record.source === 'mp' ? '/materials-project/structure/' + encodeURIComponent(record.id)
       : '/catalogs/' + record.source + '/structure?id=' + encodeURIComponent(record.id));
 
+  const canSearch = Boolean(query.trim() || selected.length);
+
   return <div className="materials-layout">
-    <section className="panel material-list">
+    <section className="card material-list">
       <h2>All sources</h2>
-      <p className="merge-note">Records with the same formula and crystal structure are combined. Magnetic order is not compared.</p>
-      <button className="primary" disabled={!query.trim() && !selected.length} onClick={search}>Search all sources</button>
-      {error && <p className="error" role="alert">{error}</p>}
-      {request && !response && !error && <p role="status">Searching all sources…</p>}
+      <p className="muted small">Records with the same formula and crystal structure are combined. Magnetic order is not compared.</p>
+      <form onSubmit={event => { event.preventDefault(); if (canSearch) search(); }}>
+        <button className="btn btn-primary btn-block" disabled={!canSearch}>
+          <Icon name="search" size={14} /> {canSearch ? 'Search all sources' : 'Type a formula or pick elements'}</button>
+      </form>
+      {error && <p className="alert alert-error" role="alert"><Icon name="alert" size={16} /> {error}</p>}
+      {request && !response && !error && <Skeleton lines={5} />}
       {response && <>
-        <p role="status">{items.length.toLocaleString()} unique {items.length === 1 ? 'material' : 'materials'} · {duplicates.toLocaleString()} {duplicates === 1 ? 'duplicate' : 'duplicates'} combined</p>
-        {waiting.length > 0 && <p className="merge-note">Still searching {waiting.join(', ')}…</p>}
-        {failed.length > 0 && <p className="merge-note">{failed.join(', ')} did not answer.{' '}
+        <p className="muted small" role="status">{items.length.toLocaleString()} unique {items.length === 1 ? 'material' : 'materials'} · {duplicates.toLocaleString()} {duplicates === 1 ? 'duplicate' : 'duplicates'} combined</p>
+        {waiting.length > 0 && <p className="muted small">Still searching {waiting.join(', ')}…</p>}
+        {failed.length > 0 && <p className="muted small">{failed.join(', ')} did not answer.{' '}
           {!response.pending && <button type="button" className="link-button" onClick={() => setRequest({ ...request })}>Retry</button>}</p>}
-        {!items.length && !response.pending && <p>No structures match this search.</p>}
+        {!items.length && !response.pending && <EmptyState icon="search" title="No records found" />}
       </>}
-      {items.slice(shownPage * rowsPerPage, (shownPage + 1) * rowsPerPage).map(entry => <button key={key(entry.records[0])}
+      <div className="material-rows">{items.slice(shownPage * rowsPerPage, (shownPage + 1) * rowsPerPage).map(entry => <button key={key(entry.records[0])}
         className="material-row merged-row" aria-pressed={entry === item} onClick={() => setChosen(key(entry.records[0]))}>
-        <strong>{entry.formula}</strong>
-        <span>{entry.spacegroup || 'Not compared'}</span>
-        <span className="source-badges">{[...new Set(entry.records.map(record => record.source))].map(source =>
-          <span key={source} className="source-badge">{catalogs[source]}</span>)}</span>
-      </button>)}
-      {items.length > 0 && <div className="viewer-toolbar">
-        <span>Page {shownPage + 1} of {lastPage + 1}</span>
-        <button type="button" disabled={shownPage === 0} onClick={() => setPage(shownPage - 1)}>Previous</button>
-        <button type="button" disabled={shownPage === lastPage} onClick={() => setPage(shownPage + 1)}>Next</button>
+        <span className="merged-name"><strong>{entry.formula}</strong><span>{entry.spacegroup || 'Not compared'}</span></span>
+        <span className="chips merged-sources">{[...new Set(entry.records.map(record => record.source))].map(source =>
+          <span key={source} className="chip">{catalogs[source]}</span>)}</span>
+      </button>)}</div>
+      {items.length > 0 && <div className="pager">
+        <button type="button" className="btn btn-ghost btn-sm" disabled={shownPage === 0} onClick={() => setPage(shownPage - 1)}>Previous</button>
+        <span className="muted small">Page {shownPage + 1} of {lastPage + 1}</span>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={shownPage === lastPage} onClick={() => setPage(shownPage + 1)}>Next</button>
       </div>}
-      {canLoadMore && <button className="secondary use-material" disabled={response.pending}
+      {canLoadMore && <button className="btn btn-ghost btn-block" disabled={response.pending}
         onClick={() => setRequest({ ...request, pages: request.pages + 1 })}>Load more records</button>}
       {response && !canLoadMore && moreSources.length > 0 && !response.pending &&
-        <p>The limit per catalog was reached. Narrow the search to see the rest.</p>}
+        <p className="muted small">The limit per catalog was reached. Narrow the search to see the rest.</p>}
     </section>
-    {record && <div className="merged-detail">
-      <section className="panel record-choice">
+    {record ? <div className="merged-detail">
+      <section className="card record-choice">
         <label>Source record ({item.records.length})<select value={chosen} onChange={event => setChosen(event.target.value)}>
           {item.records.map(entry => <option key={key(entry)} value={key(entry)}>{catalogs[entry.source]} · {entry.id}</option>)}
         </select></label>
         {catalogLinks[record.source] && <a className="catalog-source" href={catalogLinks[record.source]} target="_blank" rel="noreferrer">Source and citation ↗</a>}
-        <button className="secondary"
-          onClick={() => useMaterial(record.source === 'bundled' ? record.id : chosen)}>Use {record.id} as simulation input</button>
+        <button className="btn btn-primary btn-block use-material"
+          onClick={() => useMaterial(record.source === 'bundled' ? record.id : chosen)}>
+          <Icon name="play" size={14} /> Use {record.id} in a tool</button>
       </section>
       <CrystalPreview key={endpoint} endpoint={endpoint} api={api} onError={onError} />
-    </div>}
+    </div> : <section className="card crystal-panel placeholder-panel">
+      <EmptyState icon="atom" title="No crystal selected"><p className="muted">Search all sources, then pick a material to preview it in 3D.</p></EmptyState></section>}
   </div>;
 }
 

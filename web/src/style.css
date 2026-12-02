@@ -805,3 +805,13 @@ input[type=search]::-webkit-search-cancel-button { cursor: pointer; }
 [data-theme="dark"] { --bond-line: #8e9ab4; --label-halo: rgba(10, 16, 32, .85); }
 .structure-block { display: grid; gap: .8rem; }
 .element-readout > span:last-child.muted { font-weight: 450; font-size: .88rem; }
+.merged-row { align-items: flex-start; }
+.merged-row .merged-name { display: grid; gap: .1rem; min-width: 4.5rem; overflow: visible; color: inherit; font-size: inherit; }
+.merged-row .merged-sources { justify-content: flex-end; gap: .25rem; overflow: visible; white-space: normal; }
+.merged-row .merged-sources .chip { font-size: .7rem; padding: .12rem .45rem; color: var(--text-2); }
+.merged-row[aria-pressed=true] .merged-sources .chip { background: var(--surface); }
+.merged-detail { display: grid; gap: 1rem; align-content: start; min-width: 0; }
+.record-choice { display: grid; gap: .6rem; }
+.record-choice label { display: grid; gap: .35rem; font-weight: 600; font-size: .88rem; }
+.record-choice select { width: 100%; }
+.link-button { background: none; border: 0; padding: 0; color: var(--accent-text); text-decoration: underline; font: inherit; cursor: pointer; }
