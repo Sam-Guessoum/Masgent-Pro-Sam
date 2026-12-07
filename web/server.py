@@ -14,7 +14,7 @@ from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
-from time import monotonic
+from time import monotonic, time
 
 import requests
 
@@ -166,9 +166,17 @@ def create_app():
         )
         return response
 
+    lifetime = app.config["PERMANENT_SESSION_LIFETIME"]
+
     @app.get("/api/session")
     def session_status():
-        return {"authenticated": bool(session.get("authenticated"))}
+        if not session.get("authenticated"):
+            return {"authenticated": False}
+        signed_in = session.get("signed_in_at")
+        return {"authenticated": True, "signed_in_at": signed_in,
+                "expires_at": signed_in + int(lifetime.total_seconds()) if signed_in else None,
+                "access": "Shared workspace password", "workspace": storage.root.name or "web",
+                "version": masgent_version()}
 
     @app.post("/api/session")
     def sign_in():
@@ -187,6 +195,7 @@ def create_app():
         session.clear()
         session.permanent = True
         session["authenticated"] = True
+        session["signed_in_at"] = int(time())
         return {"authenticated": True}
 
     @app.post("/api/logout")
@@ -720,6 +729,70 @@ def register_assistant(app, manager, storage):
         chat_or_404(chat_id).cancel()
         return {"cancelled": True}
 
+    # ---- AI provider keys, entered in the browser and stored in the workspace .env like MP_API_KEY ----
+    key_attempts = []
+    key_lock = Lock()
+
+    def key_entries():
+        from core.settings import read_env_file
+
+        saved_env = read_env_file()
+        out, seen = [], set()
+        for name, spec in provider_table().items():
+            env = spec["key"]
+            if not env or env in seen or env not in AI_KEY_CHECKS:
+                continue
+            seen.add(env)
+            value = get_secret(env)
+            out.append({"key": env, "provider": name.split(" · ")[0], "models": [n for n, s in provider_table().items() if s["key"] == env],
+                        "configured": bool(value), "masked": mask(value) if value else None,
+                        "source": ("saved" if saved_env.get(env) else "environment") if value else None,
+                        "url": AI_KEY_CHECKS[env]["url"]})
+        return {"keys": out}
+
+    def known_key(body):
+        name = body.get("key_name") if isinstance(body, dict) else None
+        if name not in {spec["key"] for spec in provider_table().values()} or name not in AI_KEY_CHECKS:
+            abort(400)
+        return name
+
+    @app.get("/api/assistant/keys")
+    def assistant_keys():
+        return key_entries()
+
+    @app.post("/api/assistant/keys")
+    def assistant_set_key():
+        body = request.get_json(silent=True)
+        name = known_key(body)
+        value = body.get("value")
+        if not isinstance(value, str) or not AI_KEY_FORMAT.fullmatch(value.strip()):
+            return {"error": "That does not look like an API key. Copy the whole key from your provider's dashboard."}, 400
+        value = value.strip()
+        with key_lock:
+            now = monotonic()
+            key_attempts[:] = [when for when in key_attempts if now - when < 60]
+            if len(key_attempts) >= 8:
+                return {"error": "Too many attempts. Try again in a minute."}, 429
+            key_attempts.append(now)
+        check = AI_KEY_CHECKS[name]
+        try:
+            response = requests.get(check["verify"], headers=check["headers"](value), timeout=(4, 12), allow_redirects=False)
+        except requests.RequestException:
+            return {"error": "Could not reach the provider to check the key. Try again shortly."}, 502
+        # Google reports an invalid key as 400 API_KEY_INVALID; the others use 401/403.
+        if response.status_code in (401, 403) or (response.status_code == 400 and name == "GOOGLE_API_KEY"):
+            return {"error": "The provider rejected this key. Check that it was copied in full and is still active."}, 400
+        set_secret(name, value)
+        result = key_entries()
+        # A valid key can still be rate-limited or out of credit; it is saved, but say it was not confirmed.
+        result["verified"] = response.status_code == 200
+        return result
+
+    @app.post("/api/assistant/keys/remove")
+    def assistant_remove_key():
+        set_secret(known_key(request.get_json(silent=True)), None)
+        return key_entries()
+
 
 def validated_value(field, value, example_names, options, bounds):
     kind = field.ui.kind
@@ -945,6 +1018,34 @@ def numeric_cell(cell):
         pass
     return cell[:160]
 
+
+def masgent_version():
+    try:
+        from importlib.metadata import version
+
+        return version("masgent")
+    except Exception:  # noqa: BLE001 - not installed as a package; read the source tree instead
+        match = re.search(r'^version\s*=\s*"([^"]+)"', (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text(encoding="utf-8"), re.M)
+        return match.group(1) if match else None
+
+
+AI_KEY_FORMAT = re.compile(r"[A-Za-z0-9_\-.:]{16,256}")
+_bearer = lambda key: {"Authorization": "Bearer " + key}  # noqa: E731
+# One cheap, read-only "list models" request per provider confirms a key before it is saved.
+AI_KEY_CHECKS = {
+    "OPENAI_API_KEY": {"verify": "https://api.openai.com/v1/models", "headers": _bearer,
+                       "url": "https://platform.openai.com/api-keys"},
+    "ANTHROPIC_API_KEY": {"verify": "https://api.anthropic.com/v1/models",
+                          "headers": lambda key: {"x-api-key": key, "anthropic-version": "2023-06-01"},
+                          "url": "https://console.anthropic.com/settings/keys"},
+    "GOOGLE_API_KEY": {"verify": "https://generativelanguage.googleapis.com/v1beta/models",
+                       "headers": lambda key: {"x-goog-api-key": key}, "url": "https://aistudio.google.com/apikey"},
+    "GROK_API_KEY": {"verify": "https://api.x.ai/v1/models", "headers": _bearer, "url": "https://console.x.ai/"},
+    "DEEPSEEK_API_KEY": {"verify": "https://api.deepseek.com/models", "headers": _bearer,
+                         "url": "https://platform.deepseek.com/api_keys"},
+    "DASHSCOPE_API_KEY": {"verify": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models", "headers": _bearer,
+                          "url": "https://modelstudio.console.alibabacloud.com/"},
+}
 
 PUBLIC_CATALOGS = {
     "oqmd": "https://oqmd.org/optimade/v1",

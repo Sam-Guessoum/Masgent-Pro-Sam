@@ -10,6 +10,7 @@ import { Library } from './pages/library.jsx';
 import { Assistant } from './pages/assistant.jsx';
 import { SystemPage, HelpPage } from './pages/system.jsx';
 import { MaterialsExplorer } from './materials.jsx';
+import { AccountCard } from './account.jsx';
 
 try {
   document.documentElement.dataset.theme = localStorage.getItem('masgent-theme') ||
@@ -211,6 +212,7 @@ function Workspace({ signOut, sessionEnded, theme, toggleTheme }) {
           {link('system', 'System status', 'gauge')}
           {link('help', 'Help & guide', 'help')}
         </nav>
+        <AccountCard theme={theme} toggleTheme={toggleTheme} />
         <button className="nav-link nav-signout" onClick={signOut}><Icon name="logout" /><span>Sign out</span></button>
       </aside>
       <div className="scrim" onClick={() => setNavOpen(false)} aria-hidden="true" />

@@ -1,16 +1,17 @@
 import React, { useEffect, useState } from 'react';
+import { HeroLattice } from './heroLattice.jsx';
 import { api } from '../api.js';
 import { useWorkspace } from '../context.js';
 import { EmptyState, Icon, StatusBadge, formatDate, groupIcons, navigate } from '../ui.jsx';
 
 const groupBlurbs = {
-  build: 'Convert formats, switch coordinates and build supercells.',
-  defects: 'Vacancies, substitutions, interstitials and SQS alloys.',
-  surfaces: 'Cleave surface slabs and match interfaces.',
-  vasp: 'INCAR, KPOINTS, full input sets and Slurm scripts.',
-  workflows: 'Convergence, EOS, elastic, AIMD and NEB — generate and analyse.',
-  mlp: 'CHGNet, SevenNet, Orb-v3 and MatterSim relaxations, EOS and MD.',
-  mltoolkit: 'Feature analysis, PCA, CVAE augmentation and neural networks.',
+  build: 'Convert file formats, change coordinate systems and generate supercells.',
+  defects: 'Create vacancies, substitutions, interstitials and special quasirandom structures (SQS).',
+  surfaces: 'Cleave surface slabs and construct lattice-matched interfaces.',
+  vasp: 'Generate INCAR, KPOINTS and complete VASP input sets, along with Slurm job scripts.',
+  workflows: 'Set up and analyse convergence tests, equations of state, elastic constants, AIMD and NEB.',
+  mlp: 'Run relaxations, equations of state and molecular dynamics with CHGNet, SevenNet, Orb-v3 and MatterSim.',
+  mltoolkit: 'Feature analysis, PCA, CVAE data augmentation and neural-network property models.',
 };
 
 export function Dashboard() {
@@ -21,33 +22,28 @@ export function Dashboard() {
   const available = catalog.tools.filter(tool => !tool.unavailable).length;
   const succeeded = runs.filter(run => run.status === 'succeeded').length;
   const active = runs.filter(run => ['queued', 'running'].includes(run.status)).length;
-  const hour = new Date().getHours();
-  const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
 
   return <div className="stack-lg">
     <section className="hero card">
       <div className="hero-text">
-        <p className="eyebrow"><Icon name="sparkle" size={14} /> Materials Simulation Agent</p>
-        <h1>{greeting}. What will you simulate today?</h1>
-        <p className="muted">Masgent streamlines DFT workflows, fast machine-learning-potential simulations and lightweight ML modelling, all from one workspace.</p>
+        <p className="eyebrow"><Icon name="sparkle" size={14} /> Computational materials workspace</p>
+        <h1>Model, simulate and analyse materials in one place.</h1>
+        <p className="muted">Masgent brings structure preparation, DFT input generation, machine-learning interatomic potentials and property modelling into a single workspace, with every run recorded in your results library.</p>
         <div className="hero-actions">
           <a className="btn btn-primary" href="#/explorer"><Icon name="atom" size={16} /> Explore materials</a>
-          <a className="btn btn-ghost" href="#/assistant"><Icon name="chat" size={16} /> Ask the AI assistant</a>
+          <a className="btn btn-ghost" href="#/assistant"><Icon name="chat" size={16} /> Ask the assistant</a>
         </div>
       </div>
-      <div className="hero-art" aria-hidden="true">
-        <div className="lattice">{Array.from({ length: 27 }, (_, i) => {
-          const [x, y, z] = [i % 3, Math.floor(i / 3) % 3, Math.floor(i / 9)].map(n => (n - 1) * 46);
-          return <span key={i} style={{ left: '50%', top: '50%', marginLeft: -8, marginTop: -8, transform: `translate3d(${x}px, ${y}px, ${z}px)` }} />;
-        })}</div>
+      <div className="hero-art">
+        <HeroLattice />
       </div>
     </section>
 
     <section className="stats-grid" aria-label="Workspace summary">
-      <Stat icon="sparkle" label="Tools ready" value={`${available}/${catalog.tools.length}`} hint="Available on this server" />
-      <Stat icon="folder" label="Runs" value={runs.length} hint="In the results library" onClick={() => navigate('results')} />
-      <Stat icon="check" label="Succeeded" value={succeeded} hint={runs.length ? `${Math.round(succeeded / runs.length * 100)}% success rate` : 'No runs yet'} />
-      <Stat icon="clock" label="Active" value={active} hint={active ? 'Running or queued' : 'Queue is idle'} live={active > 0} onClick={() => navigate('results')} />
+      <Stat icon="sparkle" label="Tools available" value={`${available}/${catalog.tools.length}`} hint="Enabled on this server" />
+      <Stat icon="folder" label="Total runs" value={runs.length} hint="Stored in the results library" onClick={() => navigate('results')} />
+      <Stat icon="check" label="Completed" value={succeeded} hint={runs.length ? `${Math.round(succeeded / runs.length * 100)}% success rate` : 'No runs recorded'} />
+      <Stat icon="clock" label="In progress" value={active} hint={active ? 'Running or queued' : 'Queue idle'} live={active > 0} onClick={() => navigate('results')} />
     </section>
 
     <div className="dashboard-columns">
@@ -60,7 +56,7 @@ export function Dashboard() {
               <span className={'group-icon tone-' + (i % 6)}><Icon name={groupIcons[group.page] || 'sparkle'} size={20} /></span>
               <h3>{group.title}</h3>
               <p>{groupBlurbs[group.page] || `${group.tools.length} tools`}</p>
-              <span className="group-meta">{ready} of {group.tools.length} ready <Icon name="arrowRight" size={14} /></span>
+              <span className="group-meta">{ready} of {group.tools.length} available <Icon name="arrowRight" size={14} /></span>
             </a>;
           })}
         </div>
@@ -74,29 +70,29 @@ export function Dashboard() {
               <span className="recent-title">{run.label || run.tool_title}<small>{formatDate(run.created)}</small></span>
               <StatusBadge status={run.status} />
             </a></li>)}
-          </ul> : <EmptyState icon="folder" title="No runs yet"><p className="muted">Pick a tool and load a preset to make your first run.</p></EmptyState>}
+          </ul> : <EmptyState icon="folder" title="No runs yet"><p className="muted">Completed calculations will appear here. Choose a toolkit and load a preset to begin.</p></EmptyState>}
         </section>
         <section className="card">
-          <div className="section-head"><h2>Server capabilities</h2><a href="#/system" className="link-quiet">Details</a></div>
+          <div className="section-head"><h2>System status</h2><a href="#/system" className="link-quiet">Details</a></div>
           {system === null ? <div className="skeleton-group"><div className="skeleton" /><div className="skeleton" /></div> :
-            system === false ? <p className="muted">Status unavailable.</p> :
+            system === false ? <p className="muted">System status could not be retrieved.</p> :
               <ul className="capability-list">
                 <Capability ok={system.engines.length > 0} label="ML potentials" detail={system.engines.join(', ') || 'No engine installed'} />
-                <Capability ok={system.materials_project} label="Materials Project" detail={system.materials_project ? 'API key configured' : 'MP_API_KEY not set'} />
-                <Capability ok={system.pseudopotentials} label="VASP pseudopotentials" detail={system.pseudopotentials ? 'Library found' : 'Not configured'} />
-                <Capability ok={system.packages.PyTorch} label="PyTorch ML toolkit" detail={system.packages.PyTorch ? 'Installed' : 'Not installed'} />
-                <Capability ok={system.assistant} label="AI assistant" detail={system.assistant ? 'Ready' : 'pydantic-ai missing'} />
+                <Capability ok={system.materials_project} label="Materials Project" detail={system.materials_project ? 'API key configured' : 'API key not configured (MP_API_KEY)'} />
+                <Capability ok={system.pseudopotentials} label="VASP pseudopotentials" detail={system.pseudopotentials ? 'Library located' : 'Not configured'} />
+                <Capability ok={system.packages.PyTorch} label="PyTorch (ML toolkit)" detail={system.packages.PyTorch ? 'Installed' : 'Not installed'} />
+                <Capability ok={system.assistant} label="AI assistant" detail={system.assistant ? 'Ready' : 'Requires pydantic-ai'} />
               </ul>}
         </section>
       </aside>
     </div>
 
     <section className="card steps-card">
-      <h2>Your first simulation in three steps</h2>
+      <h2>Get started in three steps</h2>
       <ol className="steps">
-        <li><span>1</span><div><strong>Pick a crystal</strong><p>Browse bundled examples, Materials Project, OQMD, AFLOW, Alexandria or NOMAD — or upload a POSCAR/CIF.</p></div></li>
-        <li><span>2</span><div><strong>Choose a tool</strong><p>Load a preset or tune parameters. Every field explains itself.</p></div></li>
-        <li><span>3</span><div><strong>Review results</strong><p>Plots, interactive charts, 3D structures and downloadable files land in the library.</p></div></li>
+        <li><span>1</span><div><strong>Select a structure</strong><p>Browse curated examples or search Materials Project, OQMD, AFLOW, Alexandria and NOMAD. You can also upload your own POSCAR or CIF file.</p></div></li>
+        <li><span>2</span><div><strong>Configure the calculation</strong><p>Start from a preset or adjust parameters individually. Each field includes inline guidance.</p></div></li>
+        <li><span>3</span><div><strong>Review the results</strong><p>Plots, interactive charts, 3D structures and output files are saved to the results library, ready to inspect and download.</p></div></li>
       </ol>
     </section>
   </div>;

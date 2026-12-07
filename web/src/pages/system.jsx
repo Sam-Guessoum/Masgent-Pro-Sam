@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { useWorkspace } from '../context.js';
-import { ApiKeyForm } from './apikey.jsx';
+import { AiKeysPanel, ApiKeyForm } from './apikey.jsx';
 import { Icon, Skeleton, formatBytes, groupIcons } from '../ui.jsx';
 
 export function SystemPage() {
@@ -27,6 +27,7 @@ export function SystemPage() {
         <Metric label="Python" value={system.python} />
       </section>
       <section className="card"><h2>Materials Project connection</h2><ApiKeyForm onChange={load} /></section>
+      <section className="card"><h2>AI model keys</h2><AiKeysPanel onChange={load} /></section>
       <div className="two-col">
         <section className="card">
           <h2>Capabilities</h2>

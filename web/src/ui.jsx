@@ -71,7 +71,7 @@ export function ToastProvider({ children }) {
     <div className="toasts" role="status" aria-live="polite">
       {toasts.map(t => <div key={t.id} className={`toast toast-${t.tone}${t.leaving ? ' leaving' : ''}`}
         onAnimationEnd={() => t.leaving && setToasts(list => list.filter(x => x.id !== t.id))}>
-        <Icon name={{ success: 'check', error: 'alert', info: 'info' }[t.tone] || 'info'} />
+        <Icon name={{ success: 'check', error: 'alert', warning: 'alert', info: 'info' }[t.tone] || 'info'} />
         <span>{t.message}</span>
         {t.action && <button type="button" className="toast-action" onClick={() => { t.action.run(); dismiss(t.id); }}>{t.action.label}</button>}
         <button type="button" className="icon-button" aria-label="Dismiss" onClick={() => dismiss(t.id)}><Icon name="close" size={14} /></button>

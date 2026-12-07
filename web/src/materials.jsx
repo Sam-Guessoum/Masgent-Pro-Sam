@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Icon, EmptyState, Skeleton } from './ui.jsx';
 import { ApiKeyForm } from './pages/apikey.jsx';
 import { CrystalCanvas, atomColor } from './viewer.jsx';
+import { elementProps } from './elementProps.js';
 
 const elementData = 'H:Hydrogen|He:Helium|Li:Lithium|Be:Beryllium|B:Boron|C:Carbon|N:Nitrogen|O:Oxygen|F:Fluorine|Ne:Neon|Na:Sodium|Mg:Magnesium|Al:Aluminum|Si:Silicon|P:Phosphorus|S:Sulfur|Cl:Chlorine|Ar:Argon|K:Potassium|Ca:Calcium|Sc:Scandium|Ti:Titanium|V:Vanadium|Cr:Chromium|Mn:Manganese|Fe:Iron|Co:Cobalt|Ni:Nickel|Cu:Copper|Zn:Zinc|Ga:Gallium|Ge:Germanium|As:Arsenic|Se:Selenium|Br:Bromine|Kr:Krypton|Rb:Rubidium|Sr:Strontium|Y:Yttrium|Zr:Zirconium|Nb:Niobium|Mo:Molybdenum|Tc:Technetium|Ru:Ruthenium|Rh:Rhodium|Pd:Palladium|Ag:Silver|Cd:Cadmium|In:Indium|Sn:Tin|Sb:Antimony|Te:Tellurium|I:Iodine|Xe:Xenon|Cs:Cesium|Ba:Barium|La:Lanthanum|Ce:Cerium|Pr:Praseodymium|Nd:Neodymium|Pm:Promethium|Sm:Samarium|Eu:Europium|Gd:Gadolinium|Tb:Terbium|Dy:Dysprosium|Ho:Holmium|Er:Erbium|Tm:Thulium|Yb:Ytterbium|Lu:Lutetium|Hf:Hafnium|Ta:Tantalum|W:Tungsten|Re:Rhenium|Os:Osmium|Ir:Iridium|Pt:Platinum|Au:Gold|Hg:Mercury|Tl:Thallium|Pb:Lead|Bi:Bismuth|Po:Polonium|At:Astatine|Rn:Radon|Fr:Francium|Ra:Radium|Ac:Actinium|Th:Thorium|Pa:Protactinium|U:Uranium|Np:Neptunium|Pu:Plutonium|Am:Americium|Cm:Curium|Bk:Berkelium|Cf:Californium|Es:Einsteinium|Fm:Fermium|Md:Mendelevium|No:Nobelium|Lr:Lawrencium|Rf:Rutherfordium|Db:Dubnium|Sg:Seaborgium|Bh:Bohrium|Hs:Hassium|Mt:Meitnerium|Ds:Darmstadtium|Rg:Roentgenium|Cn:Copernicium|Nh:Nihonium|Fl:Flerovium|Mc:Moscovium|Lv:Livermorium|Ts:Tennessine|Og:Oganesson';
 const elements = Object.fromEntries(elementData.split('|').map((entry, index) => {
@@ -33,6 +34,49 @@ function family(symbol, row) {
   if (row === 7) return 'Lanthanide';
   if (row === 8) return 'Actinide';
   return Object.keys(families).find(name => families[name].split(' ').includes(symbol)) || 'Transition metal';
+}
+
+const SUPERSCRIPT = { 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹' };
+// "[Ar] 3d6 4s2" -> "[Ar] 3d⁶ 4s²"
+const configText = config => config.replace(/([spdf])(\d+)/g, (_, orbital, count) => orbital + [...count].map(d => SUPERSCRIPT[d]).join(''));
+const signed = value => (value > 0 ? '+' : value < 0 ? '−' : '') + Math.abs(value);
+const fixed = (value, digits) => Number(value).toFixed(digits).replace(/\.?0+$/, '');
+
+function stateAtRoomTemperature({ mp, bp }) {
+  if (bp != null && bp < 298.15) return 'Gas';
+  if (mp != null && mp > 298.15) return 'Solid';
+  if (mp != null && bp != null) return 'Liquid';
+  return null;
+}
+
+/** The element under the pointer (or last one touched) with its properties; stays put after the pointer leaves. */
+function ElementReadout({ element }) {
+  if (!element) return <div className="element-readout" aria-live="polite">
+    <span className="muted">Point at an element to see its properties. Click elements to filter crystals that contain all of them.</span>
+  </div>;
+  const props = elementProps[element.symbol] || {};
+  const kelvin = value => value == null ? null : `${fixed(value, 1)} K`;
+  const rows = [
+    ['Atomic mass', props.m != null && `${fixed(props.m, 4)} u`],
+    ['Electronegativity', props.x != null && `${props.x} (Pauling)`],
+    ['Oxidation states', props.ox?.length && props.ox.map(signed).join(', ')],
+    ['Atomic radius', props.r != null && `${props.r.toFixed(2)} Å`],
+    ['Density', props.d != null && `${fixed(props.d, 3)} g/cm³`],
+    ['Melting point', kelvin(props.mp)],
+    ['Boiling point', kelvin(props.bp)],
+    ['State at 25 °C', stateAtRoomTemperature(props)],
+  ];
+  const position = [props.b && `${props.b}-block`, props.g && `Group ${props.g}`, props.p && `Period ${props.p}`].filter(Boolean).join(' · ');
+  return <div className="element-readout" aria-live="polite">
+    <strong>{element.symbol}</strong>
+    <div className="readout-body">
+      <div className="readout-title"><b>{element.name}</b>{props.c && <span className="readout-config">{configText(props.c)}</span>}</div>
+      <small>#{element.number} · {element.category}{position && ' · ' + position}</small>
+      <dl className="readout-props">
+        {rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || '—'}</dd></div>)}
+      </dl>
+    </div>
+  </div>;
 }
 
 const catalogs = {
@@ -99,16 +143,16 @@ export function MaterialsExplorer({ api, onError, useMaterial }) {
           return <button key={symbol} className={'element-tile ' + category.toLowerCase().replaceAll(' ', '-') + (dim ? ' dim' : '')}
             type="button" title={element.name + ' · ' + category} aria-label={element.name + ' (' + symbol + ')'}
             aria-pressed={selected.includes(symbol)} onClick={() => toggle(symbol)}
-            onMouseEnter={() => setHovered({ ...element, category })} onMouseLeave={() => setHovered(null)}
-            onFocus={() => setHovered({ ...element, category })} onBlur={() => setHovered(null)}>
+            onMouseEnter={() => setHovered({ ...element, category })} onFocus={() => setHovered({ ...element, category })}>
             <small>{element.number}</small><strong>{symbol}</strong>
           </button>;
         }))}
-        <div className="element-readout" aria-live="polite">
-          {hovered ? <><strong>{hovered.symbol}</strong><span>{hovered.name}<small>#{hovered.number} · {hovered.category}</small></span></>
-            : <span className="muted">Select elements to filter crystals that contain all of them.</span>}
-        </div>
+        <ElementReadout element={hovered} />
       </div></div>
+      <div className="family-legend" aria-label="Element categories">
+        {[...Object.keys(families), 'Transition metal', 'Lanthanide', 'Actinide'].map(name =>
+          <span key={name} className={name.toLowerCase().replaceAll(' ', '-')}><i />{name}</span>)}
+      </div>
       {selected.length > 0 && <div className="element-filters" aria-label="Selected elements">
         {selected.map(symbol => <button key={symbol} onClick={() => toggle(symbol)}
           aria-label={'Remove ' + elements[symbol].name}>{symbol} <Icon name="close" size={12} /></button>)}
@@ -176,6 +220,8 @@ function OnlineCatalog({ source, api, onError, query, selected, useMaterial }) {
       <h2>{catalogs[source]}</h2>
       <a className="catalog-source" href={catalogLinks[source]} target="_blank" rel="noreferrer">Source and citation ↗</a>
       {source === 'mp' && status !== null && <ApiKeyForm compact onChange={next => setStatus(next.configured)} />}
+      {source !== 'mp' && <p className="open-catalog-note"><Icon name="check" size={13} />
+        <span><b>Open database · no API key needed.</b> {catalogs[source]} is publicly searchable through the OPTIMADE standard.</span></p>}
       {status === true && <form onSubmit={event => { event.preventDefault(); if (canSearch) search(0, true); }}>
         <button className="btn btn-primary btn-block" disabled={!canSearch || (request && !response && !error)}>
           <Icon name="search" size={14} /> {canSearch ? `Search ${catalogs[source]}` : 'Type a formula or pick elements'}</button>
