@@ -3,6 +3,7 @@ WORKDIR /frontend
 COPY web/package*.json ./
 RUN npm ci
 COPY web/index.html ./
+COPY web/vite.config.js ./
 COPY web/src ./src
 RUN npm run build
 

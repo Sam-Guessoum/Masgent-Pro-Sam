@@ -207,7 +207,8 @@ class RunManager:
             env["MP_API_KEY"] = mp
         if settings.psp_dir and Path(settings.psp_dir).is_dir():
             env["PMG_VASP_PSP_DIR"] = settings.psp_dir
-        env["CUDA_VISIBLE_DEVICES"] = "" if device == "cpu" else None
+        if device == "cpu":
+            env["CUDA_VISIBLE_DEVICES"] = ""
 
         atomic_write_json(rec.path / "inputs.json", scrub_params({"tool": tool_id, "func": td.func, "params": rel_params,
                                                                   "device": device, "seed": seed}))

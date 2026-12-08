@@ -15,9 +15,9 @@ export function CalculationResults({ run, api, onError }) {
     {metrics.length > 0 && <dl className="crystal-metrics">{metrics.map(([name, value]) =>
       <div key={name}><dt>{name.replaceAll('_', ' ')}</dt><dd>{format(value)}</dd></div>)}</dl>}
     {plots.length > 0 && <div className="calculation-plots">{plots.map(file =>
-      <figure key={file}><img src={`/api/runs/${run.run_id}/plot/${encoded(file)}`}
+      <figure key={file}><img src={`./api/runs/${run.run_id}/plot/${encoded(file)}`}
         alt={file.split('/').pop().replaceAll('_', ' ')} loading="lazy" />
-        <figcaption><a href={`/api/runs/${run.run_id}/files/${encoded(file)}`}>{file.split('/').pop()}</a></figcaption>
+        <figcaption><a href={`./api/runs/${run.run_id}/files/${encoded(file)}`}>{file.split('/').pop()}</a></figcaption>
       </figure>)}</div>}
     {active && <>
       <label>Calculation data<select value={active} onChange={event => setPicked(event.target.value)}>

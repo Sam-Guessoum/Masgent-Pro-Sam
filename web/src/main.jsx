@@ -5,7 +5,7 @@ import { CalculationResults } from './results.jsx';
 import { CrystalPreview, MaterialsExplorer } from './materials.jsx';
 
 async function api(path, body) {
-  const response = await fetch('/api' + path, body === undefined ? {} : {
+  const response = await fetch('./api' + path, body === undefined ? {} : {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Masgent-Request': '1' },
     body: JSON.stringify(body),
@@ -20,11 +20,12 @@ async function api(path, body) {
 }
 
 function App() {
+  const [connection, setConnection] = useState({ clusters: [] });
   const [authenticated, setAuthenticated] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    api('/session').then(data => setAuthenticated(data.authenticated)).catch(error => setError(error.message));
+    api('/session').then(data => { setConnection(data); setAuthenticated(data.authenticated); }).catch(error => setError(error.message));
   }, []);
 
   async function signIn(event) {
@@ -53,7 +54,7 @@ function App() {
   };
 
   if (authenticated) {
-    return <Workspace signOut={signOut} sessionEnded={() => setAuthenticated(false)} globalError={error} />;
+    return <Workspace connection={connection} signOut={signOut} sessionEnded={() => setAuthenticated(false)} globalError={error} />;
   }
 
   return <main className="lock-screen">
@@ -65,6 +66,7 @@ function App() {
         <label>Workspace password<input name="password" type="password" autoComplete="current-password" required /></label>
         <button className="primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
       </form>}
+      <ClusterConnections connection={connection} />
       {error && <p className="error" role="alert">{error}</p>}
     </div>
   </main>;
@@ -74,7 +76,20 @@ function Brand() {
   return <div className="brand"><span className="mark" aria-hidden="true">M</span><span>Masgent<small>Materials Simulation Agent</small></span></div>;
 }
 
-function Workspace({ signOut, sessionEnded, globalError }) {
+function ClusterConnections({ connection }) {
+  if (!connection.cluster_name && !connection.clusters.length) return null;
+  return <section className="cluster-connections" aria-label="Compute connections">
+    <h2>Compute connections</h2>
+    {connection.cluster_name && <p>Current workspace: {connection.cluster_name}</p>}
+    {connection.clusters.map(cluster => <div key={cluster.url}>
+      <a href={cluster.url}>{cluster.portal_only ? `Open ${cluster.name} portal` : `Sign in with ${cluster.name}`}</a>
+      {cluster.portal_only ? <small>Sign in at the institution. A MASGent workspace must be installed there to run jobs.</small>
+        : <small>Continue to the institution’s sign-in and MASGent workspace.</small>}
+    </div>)}
+  </section>;
+}
+
+function Workspace({ connection, signOut, sessionEnded, globalError }) {
   const [catalog, setCatalog] = useState(null);
   const [toolId, setToolId] = useState('');
   const [mode, setMode] = useState('explorer');
@@ -141,7 +156,9 @@ function Workspace({ signOut, sessionEnded, globalError }) {
         <button className="nav-button" aria-current={mode === 'results' ? 'page' : undefined}
           onClick={() => setMode('results')}>Results library</button>
       </nav>
-      <button className="secondary" onClick={signOut}>Sign out</button>
+      <ClusterConnections connection={connection} />
+      {connection.upstream_auth ? <p className="cluster-session">Manage sign-out in your institution’s portal.</p>
+        : <button className="secondary" onClick={signOut}>Sign out</button>}
     </aside>
     <main className="workspace">
       {(error || globalError) && <p className="error" role="alert">{error || globalError}</p>}
@@ -176,7 +193,7 @@ function Workspace({ signOut, sessionEnded, globalError }) {
             const path = file.split('/').map(encodeURIComponent).join('/');
             const canPreview = /(?:^|\/)(?:POSCAR|CONTCAR)(?:_[^/]+)?$|\.(?:vasp|poscar|cif)$/i.test(file);
             return <li key={file} className="result-file">
-              <a href={`/api/runs/${runId}/files/${path}`}>{file}</a>
+              <a href={`./api/runs/${runId}/files/${path}`}>{file}</a>
               {canPreview && <button className="secondary" onClick={() => setPreview(`/runs/${runId}/structure/${path}`)}>View in 3D</button>}
             </li>;
           })}</ul>}

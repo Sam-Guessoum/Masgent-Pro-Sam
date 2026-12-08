@@ -150,3 +150,8 @@ aside { background: #112737; border-right: 1px solid #243c4a; }
 .crystal-stage { background: #fff; border: 1px solid #dce5eb; }
 .viewer-toolbar button[aria-pressed=true] { background: #e4f1f0; border-color: #8ab7b3; color: #184f4e; }
 @media (max-width: 720px) { .shell { grid-template-columns: minmax(0, 1fr); } }
+
+.cluster-connections { display: grid; gap: .65rem; margin-block: 1rem; }
+.cluster-connections h2 { font-size: .92rem; margin: 0; }
+.cluster-connections p, .cluster-session { margin: 0; font-size: .83rem; }
+.cluster-connections small { display: block; margin-top: .25rem; font-size: .77rem; }
