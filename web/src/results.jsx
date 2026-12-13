@@ -2,13 +2,29 @@ import React, { useEffect, useState } from 'react';
 
 const encoded = name => name.split('/').map(encodeURIComponent).join('/');
 const dataFile = /\.csv$|(?:^|\/)(?:elastic_constants\.txt|masgent_mlps_(?:md|single)\.log)$/i;
+const optimizerLog = /(?:^|\/)masgent_mlps_(?:single|eos_[^/]+|elastic_[^/]+)\.log$/i;
+const mdLog = /(?:^|\/)masgent_mlps_md\.log$/i;
+const outputTitles = {
+  'relaxation_convergence.png': 'Geometry relaxation · energy and force convergence',
+  'elastic_tensor.png': 'Elastic tensor heatmap (GPa)',
+  'eos_curve.png': 'Equation of state · calculated points and fitted curve',
+  'md_log.png': 'Molecular dynamics · energy and temperature',
+  'eos_cal.csv': 'Calculated energy–volume points',
+  'eos_fit.csv': 'Fitted equation-of-state curve',
+  'elastic_constants.txt': 'Elastic tensor and moduli',
+  'masgent_mlps_single.log': 'Geometry relaxation convergence',
+  'masgent_mlps_md.log': 'Molecular dynamics time series',
+};
+const outputTitle = path => outputTitles[path.split('/').pop()] || path.split('/').pop().replaceAll('_', ' ');
 const format = value => typeof value === 'number' ? Number(value.toPrecision(5)).toString() : (value ?? '—');
 
 export function CalculationResults({ run, api, onError }) {
   const plots = run.files.filter(file => /\.png$/i.test(file));
-  const datasets = run.files.filter(file => dataFile.test(file));
+  const datasets = run.files.filter(file => dataFile.test(file) || optimizerLog.test(file));
   const [picked, setPicked] = useState('');
-  const active = datasets.includes(picked) ? picked : datasets[0];
+  const active = datasets.includes(picked) ? picked
+    : datasets.find(file => /(?:^|\/)(?:eos_cal\.csv|elastic_constants\.txt|masgent_mlps_(?:single|md)\.log)$/i.test(file))
+      || datasets[0];
   const metrics = Object.entries(run.metrics || {});
   return <section className="calculation-results" aria-label="Calculation results">
     <h4>Calculation results</h4>
@@ -16,21 +32,21 @@ export function CalculationResults({ run, api, onError }) {
       <div key={name}><dt>{name.replaceAll('_', ' ')}</dt><dd>{format(value)}</dd></div>)}</dl>}
     {plots.length > 0 && <div className="calculation-plots">{plots.map(file =>
       <figure key={file}><img src={`./api/runs/${run.run_id}/plot/${encoded(file)}`}
-        alt={file.split('/').pop().replaceAll('_', ' ')} loading="lazy" />
-        <figcaption><a href={`./api/runs/${run.run_id}/files/${encoded(file)}`}>{file.split('/').pop()}</a></figcaption>
+        alt={outputTitle(file)} loading="lazy" />
+        <figcaption><a href={`./api/runs/${run.run_id}/files/${encoded(file)}`}>{outputTitle(file)}</a></figcaption>
       </figure>)}</div>}
     {active && <>
       <label>Calculation data<select value={active} onChange={event => setPicked(event.target.value)}>
-        {datasets.map(file => <option key={file}>{file}</option>)}
+        {datasets.map(file => <option key={file} value={file}>{outputTitle(file)}</option>)}
       </select></label>
-      <Dataset key={active} endpoint={`/runs/${run.run_id}/data/${encoded(active)}`} api={api} onError={onError} />
+      <Dataset key={active} endpoint={`/runs/${run.run_id}/data/${encoded(active)}`} api={api} onError={onError} file={active} />
     </>}
     {!plots.length && !active && !metrics.length && run.status === 'succeeded' &&
       <p>This run produced files without a numerical series to plot.</p>}
   </section>;
 }
 
-function Dataset({ endpoint, api, onError }) {
+function Dataset({ endpoint, api, onError, file }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [x, setX] = useState(null);
@@ -52,13 +68,25 @@ function Dataset({ endpoint, api, onError }) {
   const horizontal = x ?? numeric.find(index => /volume|time|step|distance|reaction|temperature/i.test(data.headers[index])) ?? numeric[0];
   const vertical = y ?? numeric.find(index => index !== horizontal && /energy/i.test(data.headers[index])) ??
     numeric.find(index => index !== horizontal) ?? numeric[0];
-  const maxTensorValue = data.matrix ? Math.max(1, ...data.rows.flatMap(row => row.slice(1).map(Math.abs))) : 1;
+  const maxTensorValue = data.matrix ? Math.max(1, ...data.rows.flatMap(row =>
+    row.slice(1).filter(Number.isFinite).map(Math.abs))) : 1;
+  const timeSeries = optimizerLog.test(file) || mdLog.test(file);
+  if (timeSeries) return <>
+    {numeric.filter(index => index !== 0).map(index => {
+      const series = data.rows.map(row => [row[0], row[index]]).filter(point => point.every(Number.isFinite));
+      return series.length > 0 && <figure key={index}>
+        <figcaption>{data.headers[index]}</figcaption>
+        <NumericPlot points={series} xLabel={data.headers[0]} yLabel={data.headers[index]} connect />
+      </figure>;
+    })}
+    {data.truncated && <p>Preview limited to the first 2,000 rows. Download the source file for all values.</p>}
+  </>;
   const points = data.rows.map((row, i) => [horizontal === -1 ? i + 1 : row[horizontal], row[vertical]])
     .filter(point => point.every(Number.isFinite));
   return <>
     {data.matrix ? <div className="data-scroll"><table className="calculation-table"><caption>Elastic constants (GPa)</caption>
       <thead><tr>{data.headers.map((name, i) => <th key={i}>{name}</th>)}</tr></thead>
-      <tbody>{data.rows.map((row, i) => <tr key={i}>{row.map((value, j) => <td key={j} className={j === 0 ? undefined :
+      <tbody>{data.rows.map((row, i) => <tr key={i}>{row.map((value, j) => <td key={j} className={j === 0 || !Number.isFinite(value) ? undefined :
         'tensor-' + (value < 0 ? 'negative-' : 'positive-') + Math.min(4, Math.round(Math.abs(value) / maxTensorValue * 4))}>{format(value)}</td>)}</tr>)}</tbody>
     </table></div> : numeric.length > 0 && <>
       <div className="chart-fields">
@@ -70,7 +98,7 @@ function Dataset({ endpoint, api, onError }) {
           {numeric.map(i => <option key={i} value={i}>{data.headers[i]}</option>)}
         </select></label>
       </div>
-      {points.length ? <NumericPlot points={points} xLabel={data.headers[horizontal] || 'Row number'} yLabel={data.headers[vertical]} />
+      {points.length ? <NumericPlot points={points} xLabel={data.headers[horizontal] || 'Row number'} yLabel={data.headers[vertical]} connect={file.endsWith('/eos_fit.csv')} />
         : <p>No paired numerical values in the selected columns.</p>}
     </>}
     {data.metrics && <dl className="crystal-metrics">{Object.entries(data.metrics).map(([key, value]) =>
@@ -79,7 +107,7 @@ function Dataset({ endpoint, api, onError }) {
   </>;
 }
 
-function NumericPlot({ points, xLabel, yLabel }) {
+function NumericPlot({ points, xLabel, yLabel, connect }) {
   const bounds = axis => {
     const values = points.map(point => point[axis]);
     const low = Math.min(...values), high = Math.max(...values);
@@ -100,6 +128,8 @@ function NumericPlot({ points, xLabel, yLabel }) {
       </g>;
     })}
     <path className="plot-axis" d="M105 34V244H720" />
+    {connect && points.length > 1 && <polyline fill="none" stroke="currentColor" strokeWidth="2"
+      points={points.map(([x, y]) => `${sx(x)},${sy(y)}`).join(' ')} />}
     {points.map(([x, y], i) => <circle key={i} cx={sx(x)} cy={sy(y)} r={points.length > 250 ? 1.7 : 3.5}>
       <title>{xLabel} {format(x)}, {yLabel} {format(y)}</title>
     </circle>)}
