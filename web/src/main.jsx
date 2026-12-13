@@ -97,6 +97,7 @@ function Workspace({ connection, signOut, sessionEnded, globalError }) {
   const [preview, setPreview] = useState('');
   const [material, setMaterial] = useState('');
   const [runId, setRunId] = useState('');
+  const [mlpRunId, setMlpRunId] = useState('');
   const [runs, setRuns] = useState([]);
   const [run, setRun] = useState(null);
   const [error, setError] = useState('');
@@ -133,7 +134,11 @@ function Workspace({ connection, signOut, sessionEnded, globalError }) {
       const result = await api('/runs', { tool: toolId, params });
       setRun(null);
       setRunId(result.run_id);
-      setMode('results');
+      if (toolId === 'run_simulation_using_mlps') {
+        setMlpRunId(result.run_id);
+      } else {
+        setMode('results');
+      }
     } catch (error) {
       reportError(error);
     }
@@ -142,6 +147,25 @@ function Workspace({ connection, signOut, sessionEnded, globalError }) {
   const simulationTool = catalog?.tools.find(item => item.id === 'run_simulation_using_mlps');
   const tool = catalog?.tools.find(item => item.id === toolId);
   const groups = [...new Set(catalog?.tools.map(item => item.group))];
+
+  const runDetails = run && run.run_id === runId && (
+    <div className="result">
+          <h3>{run.title} <span className="status">{run.status}</span></h3>
+          {run.message && <p>{run.message}</p>}
+          {['queued', 'running'].includes(run.status) && <button className="secondary"
+            onClick={() => api('/runs/' + runId + '/cancel', {}).catch(reportError)}>Cancel run</button>}
+          {!['queued', 'running'].includes(run.status) && <CalculationResults key={runId} run={run} api={api} onError={reportError} />}
+          {run.files.length > 0 && <ul aria-label="Output files">{run.files.map(file => {
+            const path = file.split('/').map(encodeURIComponent).join('/');
+            const canPreview = /(?:^|\/)(?:POSCAR|CONTCAR)(?:_[^/]+)?$|\.(?:vasp|poscar|cif)$/i.test(file);
+            return <li key={file} className="result-file">
+              <a href={`./api/runs/${runId}/files/${path}`}>{file}</a>
+              {canPreview && <button className="secondary" onClick={() => setPreview(`/runs/${runId}/structure/${path}`)}>View in 3D</button>}
+            </li>;
+          })}</ul>}
+          {preview.startsWith(`/runs/${runId}/structure/`) && <CrystalPreview key={preview} endpoint={preview} api={api} onError={reportError} />}
+        </div>
+  );
 
   return <div className="shell">
     <aside>
@@ -169,7 +193,6 @@ function Workspace({ connection, signOut, sessionEnded, globalError }) {
         setMode('tools');
       }} />}
       {mode === 'tools' && tool && <>
-        {tool.id === "run_simulation_using_mlps" && <MlpBenchmark />}
         <header><p className="group">{tool.group}</p><h1>{tool.title}</h1><p>{tool.description}</p></header>
         <div className="workflow-tabs" role="group" aria-label={tool.group + ' workflows'}>
           {catalog.tools.filter(item => item.group === tool.group).map(item => <button key={item.id}
@@ -177,6 +200,14 @@ function Workspace({ connection, signOut, sessionEnded, globalError }) {
         </div>
         {tool.unavailable ? <p className="panel">{tool.unavailable}</p> :
           <ToolForm key={tool.id} tool={tool} examples={catalog.examples} material={material} submit={submit} />}
+        {tool.id === 'run_simulation_using_mlps' && <>
+          {mlpRunId && mlpRunId === runId && <section className="panel runs" aria-label="Current MLP simulation">
+            <h2>Current simulation</h2>
+            {runDetails || <p role="status">Loading run status…</p>}
+            <button className="secondary" onClick={() => setMode('results')}>Open Results Library</button>
+          </section>}
+          <MlpBenchmark />
+        </>}
       </>}
       {mode === 'results' && <section className="panel runs" aria-label="Results library">
         <h2>Results library</h2>
@@ -185,22 +216,7 @@ function Workspace({ connection, signOut, sessionEnded, globalError }) {
             if (item.run_id !== runId) { setRun(null); setRunId(item.run_id); }
           }}><span>{item.tool_title}</span><span className="status">{item.status}</span></button>
         </li>)}</ul> : <p>Completed and active runs appear here.</p>}
-        {run && <div className="result">
-          <h3>{run.title} <span className="status">{run.status}</span></h3>
-          {run.message && <p>{run.message}</p>}
-          {['queued', 'running'].includes(run.status) && <button className="secondary"
-            onClick={() => api('/runs/' + runId + '/cancel', {}).catch(reportError)}>Cancel run</button>}
-          {!['queued', 'running'].includes(run.status) && <CalculationResults key={runId} run={run} api={api} onError={reportError} />}
-          {run.files.length > 0 && <ul aria-label="Output files">{run.files.map(file => {
-            const path = file.split('/').map(encodeURIComponent).join('/');
-            const canPreview = /(?:^|\/)(?:POSCAR|CONTCAR)(?:_[^/]+)?$|\.(?:vasp|poscar|cif)$/i.test(file);
-            return <li key={file} className="result-file">
-              <a href={`./api/runs/${runId}/files/${path}`}>{file}</a>
-              {canPreview && <button className="secondary" onClick={() => setPreview(`/runs/${runId}/structure/${path}`)}>View in 3D</button>}
-            </li>;
-          })}</ul>}
-          {preview.startsWith(`/runs/${runId}/structure/`) && <CrystalPreview key={preview} endpoint={preview} api={api} onError={reportError} />}
-        </div>}
+        {runDetails}
       </section>}
     </main>
   </div>;
