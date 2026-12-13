@@ -90,6 +90,18 @@ function ClusterConnections({ connection }) {
   </section>;
 }
 
+const surfaceExamples = {
+  generate_surface_slab_from_poscar: {
+    label: 'Load Al(111) slab example',
+    inputs: { poscar_path: 'fcc Al (mp-134)', miller_indices: [1, 1, 1], vacuum_thickness: 15, slab_layers: 4 },
+  },
+  generate_interface_from_poscars: {
+    label: 'Load LaCoO₃ / La₂NiO₄ interface example',
+    inputs: { lower_poscar_path: 'Perovskite LaCoO3', upper_poscar_path: 'La2NiO4',
+      lower_hkl: [0, 0, 1], upper_hkl: [0, 0, 1] },
+  },
+};
+
 function Workspace({ connection, signOut, sessionEnded, globalError }) {
   const [catalog, setCatalog] = useState(null);
   const [toolId, setToolId] = useState('');
@@ -97,7 +109,7 @@ function Workspace({ connection, signOut, sessionEnded, globalError }) {
   const [preview, setPreview] = useState('');
   const [material, setMaterial] = useState('');
   const [runId, setRunId] = useState('');
-  const [mlpRunId, setMlpRunId] = useState('');
+  const [inlineRun, setInlineRun] = useState(null);
   const [runs, setRuns] = useState([]);
   const [run, setRun] = useState(null);
   const [error, setError] = useState('');
@@ -133,9 +145,10 @@ function Workspace({ connection, signOut, sessionEnded, globalError }) {
     try {
       const result = await api('/runs', { tool: toolId, params });
       setRun(null);
+      setPreview('');
       setRunId(result.run_id);
-      if (toolId === 'run_simulation_using_mlps') {
-        setMlpRunId(result.run_id);
+      if (toolId === 'run_simulation_using_mlps' || surfaceExamples[toolId]) {
+        setInlineRun({ id: result.run_id, toolId });
       } else {
         setMode('results');
       }
@@ -200,13 +213,13 @@ function Workspace({ connection, signOut, sessionEnded, globalError }) {
         </div>
         {tool.unavailable ? <p className="panel">{tool.unavailable}</p> :
           <ToolForm key={tool.id} tool={tool} examples={catalog.examples} material={material} submit={submit} />}
-        {tool.id === 'run_simulation_using_mlps' && <>
-          {mlpRunId && mlpRunId === runId && <section className="panel runs" aria-label="Current MLP simulation">
-            <h2>Current simulation</h2>
+        {(tool.id === 'run_simulation_using_mlps' || surfaceExamples[tool.id]) && <>
+          {inlineRun?.id === runId && inlineRun.toolId === toolId && <section className="panel runs" aria-label="Current calculation">
+            <h2>{surfaceExamples[tool.id] ? "Generated structures" : "Current simulation"}</h2>
             {runDetails || <p role="status">Loading run status…</p>}
             <button className="secondary" onClick={() => setMode('results')}>Open Results Library</button>
           </section>}
-          <MlpBenchmark />
+          {tool.id === "run_simulation_using_mlps" && <MlpBenchmark />}
         </>}
       </>}
       {mode === 'results' && <section className="panel runs" aria-label="Results library">
@@ -228,6 +241,7 @@ function ToolForm({ tool, examples, material, submit }) {
   ])));
   const [busy, setBusy] = useState(false);
   const [uploads, setUploads] = useState({});
+  const example = surfaceExamples[tool.id];
   const [inputError, setInputError] = useState('');
   const set = (name, value) => setValues(previous => ({ ...previous, [name]: value }));
   const fields = tool.fields.filter(field => {
@@ -260,6 +274,12 @@ function ToolForm({ tool, examples, material, submit }) {
   }
 
   return <form className="panel tool-form" onSubmit={run}>
+    {example && Object.values(example.inputs).filter(value => typeof value === 'string').every(value => examples.includes(value)) &&
+      <button type="button" className="secondary" onClick={() => {
+        setUploads({});
+        setInputError('');
+        setValues(previous => ({ ...previous, ...example.inputs }));
+      }}>{example.label}</button>}
     <div className="fields">{fields.map(field => {
       const value = values[field.name];
       const options = field.kind === 'structure' ? (material ? [material, ...examples] : examples) : field.options;
