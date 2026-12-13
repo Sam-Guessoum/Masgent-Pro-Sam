@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
+import { MlpBenchmark } from "./benchmark.jsx";
 import { CalculationResults } from './results.jsx';
 import { CrystalPreview, MaterialsExplorer } from './materials.jsx';
 
@@ -168,6 +169,7 @@ function Workspace({ connection, signOut, sessionEnded, globalError }) {
         setMode('tools');
       }} />}
       {mode === 'tools' && tool && <>
+        {tool.id === "run_simulation_using_mlps" && <MlpBenchmark />}
         <header><p className="group">{tool.group}</p><h1>{tool.title}</h1><p>{tool.description}</p></header>
         <div className="workflow-tabs" role="group" aria-label={tool.group + ' workflows'}>
           {catalog.tools.filter(item => item.group === tool.group).map(item => <button key={item.id}
