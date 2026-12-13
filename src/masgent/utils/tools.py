@@ -2217,6 +2217,43 @@ def run_simulation_using_mlps(
         plt.savefig(f'{task_dir}/eos_curve.png', dpi=330)
         plt.close()
 
+    def plot_relaxation(log_path, output_path):
+        import matplotlib.pyplot as plt
+
+        with open(log_path, encoding="utf-8") as stream:
+            rows = [line.split() for line in stream]
+        points = [(int(row[1]), float(row[3]), float(row[4])) for row in rows
+                  if len(row) >= 5 and row[0].rstrip(":") == "LBFGS" and row[1].isdigit()]
+        if not points:
+            return
+        steps, energies, forces = zip(*points)
+        fig, axes = plt.subplots(2, 1, sharex=True, figsize=(8, 6), constrained_layout=True)
+        axes[0].plot(steps, energies, "o-", markersize=3)
+        axes[0].set_ylabel("Energy (eV)")
+        axes[1].plot(steps, forces, "o-", markersize=3)
+        axes[1].axhline(fmax, linestyle="--", color="C3", label="Force tolerance")
+        axes[1].set(xlabel="Optimizer step", ylabel="Maximum force (eV/Å)")
+        axes[1].legend()
+        fig.suptitle(f"Geometry relaxation using {mlps_type}")
+        fig.savefig(output_path, dpi=200)
+        plt.close(fig)
+
+    def plot_elastic_tensor(tensor, output_path):
+        import matplotlib.pyplot as plt
+
+        fig, ax = plt.subplots(figsize=(7, 6), constrained_layout=True)
+        bound = max(1.0, float(np.abs(tensor).max()))
+        image = ax.imshow(tensor, cmap="RdBu_r", vmin=-bound, vmax=bound)
+        ax.set(xticks=range(6), yticks=range(6), xticklabels=range(1, 7), yticklabels=range(1, 7),
+               xlabel="Voigt column", ylabel="Voigt row", title=f"Elastic tensor using {mlps_type}")
+        for row, column in np.ndindex(tensor.shape):
+            value = tensor[row, column]
+            ax.text(column, row, f"{value:.1f}", ha="center", va="center",
+                    color="white" if abs(value) > bound * 0.62 else "black")
+        fig.colorbar(image, ax=ax, label="GPa")
+        fig.savefig(output_path, dpi=200)
+        plt.close(fig)
+
     def parse_and_plot_md_log(logfile, mlps_type, task_dir):
         import matplotlib
         matplotlib.use('Agg')  # Use non-interactive backend for plotting
@@ -2319,6 +2356,7 @@ def run_simulation_using_mlps(
             write_comments(f'{task_dir}/CONTCAR', 'poscar', comments)
             total_energy = atoms.get_potential_energy()
             energy_per_atom = total_energy / len(atoms)
+            plot_relaxation(f'{task_dir}/masgent_mlps_single.log', f'{task_dir}/relaxation_convergence.png')
             return {
                 'status': 'success',
                 'message': f'Completed simulation using {mlps_type} in {mlps_simulation_dir}.',
@@ -2407,6 +2445,7 @@ def run_simulation_using_mlps(
             pmg_stresses = [Stress.from_voigt(sig) for sig in stresses]
             C = ElasticTensor.from_independent_strains(strains=pmg_strains, stresses=pmg_stresses, eq_stress=eq_stress, vasp=False)
             elastic_constants = C.voigt
+            plot_elastic_tensor(elastic_constants, f'{task_dir}/elastic_tensor.png')
             K_V = C.k_voigt
             K_R = C.k_reuss
             K_H = C.k_vrh
