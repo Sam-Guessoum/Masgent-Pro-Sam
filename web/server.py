@@ -644,7 +644,7 @@ def run_data(path):
         return {"headers": ["Time (ps)", "Temperature (K)", "Total energy (eV/atom)",
                             "Potential energy (eV/atom)", "Kinetic energy (eV/atom)"],
                 "rows": [[row[key] for key in columns] for row in rows[:2000]], "truncated": len(rows) > 2000}
-    if path.name.lower() == "masgent_mlps_single.log":
+    if re.fullmatch(r"masgent_mlps_(?:single|eos_[^.]+(?:\.[0-9]+)?|elastic_.+)\.log", path.name, re.IGNORECASE):
         rows = []
         for line in path.read_text(encoding="utf-8").splitlines():
             fields = line.split()
