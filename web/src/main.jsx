@@ -241,6 +241,9 @@ function ToolForm({ tool, examples, material, submit }) {
   ])));
   const [busy, setBusy] = useState(false);
   const [uploads, setUploads] = useState({});
+  const [catalogField, setCatalogField] = useState(null);
+  const [imported, setImported] = useState({});
+  const [uploadReset, setUploadReset] = useState({});
   const example = surfaceExamples[tool.id];
   const [inputError, setInputError] = useState('');
   const set = (name, value) => setValues(previous => ({ ...previous, [name]: value }));
@@ -273,23 +276,41 @@ function ToolForm({ tool, examples, material, submit }) {
     finally { setBusy(false); }
   }
 
-  return <form className="panel tool-form" onSubmit={run}>
+  return <>
+  {catalogField && <section aria-label="Choose a crystal">
+    <button type="button" className="secondary" onClick={() => setCatalogField(null)}>Back to structure inputs</button>
+    <h2>Choose {catalogField.label.toLowerCase()}</h2>
+    <MaterialsExplorer api={api} onError={error => setInputError(error.message)} useMaterial={id => {
+      const name = catalogField.name;
+      setImported(previous => ({ ...previous, [name]: id }));
+      setUploads(previous => ({ ...previous, [name]: undefined }));
+      setUploadReset(previous => ({ ...previous, [name]: (previous[name] || 0) + 1 }));
+      set(name, id);
+      setCatalogField(null);
+    }} />
+    {inputError && <p className="error" role="alert">{inputError}</p>}
+  </section>}
+  <div hidden={Boolean(catalogField)}><form className="panel tool-form" onSubmit={run}>
+    {example && <p>Select a crystal from the materials catalog or upload a CIF or POSCAR. For an interface, choose each crystal independently.</p>}
     {example && Object.values(example.inputs).filter(value => typeof value === 'string').every(value => examples.includes(value)) &&
       <button type="button" className="secondary" onClick={() => {
         setUploads({});
+        setUploadReset(previous => Object.fromEntries(tool.fields.map(field => [field.name, (previous[field.name] || 0) + 1])));
         setInputError('');
         setValues(previous => ({ ...previous, ...example.inputs }));
       }}>{example.label}</button>}
     <div className="fields">{fields.map(field => {
       const value = values[field.name];
-      const options = field.kind === 'structure' ? (material ? [material, ...examples] : examples) : field.options;
+      const options = field.kind === 'structure'
+        ? [...new Set([imported[field.name], material, ...examples].filter(Boolean))]
+        : field.options;
       let control;
       if (field.kind === 'folder') {
         control = null;
       } else if (options) {
         control = <select value={value} required={!uploads[field.name]} disabled={Boolean(uploads[field.name])} onChange={event => set(field.name, event.target.value)}>
           <option value="" disabled>Choose an option</option>
-          {options.map(option => <option key={option} value={option}>{option === material ? option.slice(option.indexOf(':') + 1) + ' · Imported crystal' : field.labels?.[option] ?? option}</option>)}
+          {options.map(option => <option key={option} value={option}>{(option === material || option === imported[field.name]) ? option.slice(option.indexOf(':') + 1) + ' · Imported crystal' : field.labels?.[option] ?? option}</option>)}
         </select>;
       } else if (field.type === 'bool') {
         control = <input type="checkbox" checked={Boolean(value)} onChange={event => set(field.name, event.target.checked)} />;
@@ -303,8 +324,10 @@ function ToolForm({ tool, examples, material, submit }) {
       const accept = { structure: '.cif,.vasp,.poscar,.contcar,*', folder: '.zip', csv: '.csv' }[field.kind];
       return <div key={field.name} className="tool-field">
         {control && <label>{field.label}{control}</label>}
+        {example && field.kind === 'structure' && <button type="button" className="secondary"
+          onClick={() => { setInputError(''); setCatalogField(field); }}>Browse for {field.label.toLowerCase()}</button>}
         {accept && <label>{field.kind === 'folder' ? field.label + ' (ZIP)' : 'Or upload ' + field.label.toLowerCase()}
-          <input type="file" accept={accept} required={field.kind === 'folder'} onChange={event => {
+          <input key={uploadReset[field.name] || 0} type="file" accept={accept} required={field.kind === 'folder'} onChange={event => {
             const file = event.target.files[0];
             setUploads(current => ({ ...current, [field.name]: file }));
           }} />
@@ -313,7 +336,7 @@ function ToolForm({ tool, examples, material, submit }) {
     })}</div>
     {inputError && <p className="error" role="alert">{inputError}</p>}
     <button className="primary" disabled={busy}>{busy ? 'Submitting…' : 'Run tool'}</button>
-  </form>;
+  </form></div></>;
 }
 
 function encodeFile(file) {
