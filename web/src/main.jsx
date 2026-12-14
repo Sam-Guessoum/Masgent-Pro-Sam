@@ -8,6 +8,7 @@ import { Dashboard } from './pages/dashboard.jsx';
 import { ToolsPage } from './pages/tools.jsx';
 import { Library } from './pages/library.jsx';
 import { Assistant } from './pages/assistant.jsx';
+import { JobsPage } from './pages/jobs.jsx';
 import { SystemPage, HelpPage } from './pages/system.jsx';
 import { MaterialsExplorer } from './materials.jsx';
 
@@ -176,6 +177,8 @@ function Workspace({ signOut, sessionEnded, theme, toggleTheme }) {
     page = <ToolsPage page={first || groups[0]?.page} toolId={second} />;
   } else if (section === 'results') {
     page = <Library runId={first} />;
+  } else if (section === 'jobs') {
+    page = <JobsPage key={first || ''} jobId={first} />;
   } else if (section === 'assistant') {
     page = <Assistant />;
   } else if (section === 'system') {
@@ -206,7 +209,8 @@ function Workspace({ signOut, sessionEnded, theme, toggleTheme }) {
           {groups.map(group => <React.Fragment key={group.page}>{link('tools/' + group.page, group.title, groupIcons[group.page] || 'sparkle',
             <span className="nav-count">{group.tools.filter(tool => !tool.unavailable).length}</span>)}</React.Fragment>)}
           <p className="nav-heading">Workspace</p>
-          {link('results', 'Results library', 'folder', active ? <span className="nav-live">{active}</span> : null)}
+          {link('jobs', 'Job queue', 'clock', active ? <span className="nav-live">{active}</span> : null)}
+          {link('results', 'Results library', 'folder')}
           {link('assistant', 'AI assistant', 'chat')}
           {link('system', 'System status', 'gauge')}
           {link('help', 'Help & guide', 'help')}
@@ -221,7 +225,7 @@ function Workspace({ signOut, sessionEnded, theme, toggleTheme }) {
             <Icon name="search" size={16} /><span>Search tools, pages and runs…</span><kbd>Ctrl K</kbd>
           </button>
           <div className="topbar-actions">
-            {active > 0 && <a className="live-chip" href="#/results"><span className="pulse-dot" />{active} active</a>}
+            <a className="btn btn-ghost btn-sm queue-button" href="#/jobs" aria-label="Job queue"><Icon name="clock" size={15} /> <span>Job queue</span></a>
             <button className="icon-button" onClick={toggleTheme} aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
               title="Toggle theme"><Icon name={theme === 'dark' ? 'sun' : 'moon'} /></button>
           </div>
@@ -241,7 +245,7 @@ function CommandPalette({ close, groups, runs, toggleTheme }) {
   const listRef = useRef(null);
   const items = useMemo(() => {
     const pages = [
-      ['Dashboard', 'home', ''], ['Materials explorer', 'atom', 'explorer'], ['Results library', 'folder', 'results'],
+      ['Dashboard', 'home', ''], ['Materials explorer', 'atom', 'explorer'], ['Job queue', 'clock', 'jobs'], ['Results library', 'folder', 'results'],
       ['AI assistant', 'chat', 'assistant'], ['System status', 'gauge', 'system'], ['Help & guide', 'help', 'help'],
     ].map(([label, icon, target]) => ({ label, icon, hint: 'Page', run: () => navigate(target) }));
     const tools = groups.flatMap(group => group.tools.map(tool => ({

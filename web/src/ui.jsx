@@ -143,6 +143,20 @@ export function StatusBadge({ status }) {
   </span>;
 }
 
+/** Expected finish of a run on this server, from how long earlier runs of the same tool took. */
+export function runEstimate(run, runs) {
+  const times = runs.filter(item => item.tool === run.tool && item.status === 'succeeded' && item.duration_s != null)
+    .map(item => item.duration_s).sort((a, b) => a - b);
+  if (!times.length) return 'No completion estimate yet: this tool has not finished a run here before.';
+  const usual = times[Math.floor(times.length / 2)];
+  const basis = `${times.length} earlier ${times.length === 1 ? 'run' : 'runs'} of this tool`;
+  if (run.status === 'queued' || !run.started) return `Should take about ${formatDuration(usual)} once it starts, going by ${basis}.`;
+  const left = usual - (Date.now() - new Date(run.started)) / 1000;
+  if (left <= 0) return `Taking longer than usual (about ${formatDuration(usual)}, going by ${basis}).`;
+  const finish = new Date(Date.now() + left * 1000).toLocaleTimeString(undefined, { timeStyle: 'short' });
+  return `Expected to finish around ${finish} (${formatDuration(left)} left), going by ${basis}.`;
+}
+
 export const runtimeLabels = { instant: 'Instant', seconds: 'Seconds', minutes: 'Minutes', long: 'Hours' };
 
 export function Skeleton({ lines = 3 }) {

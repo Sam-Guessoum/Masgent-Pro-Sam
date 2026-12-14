@@ -3,7 +3,7 @@ import { api, encodePath } from '../api.js';
 import { useWorkspace } from '../context.js';
 import { CalculationResults } from '../results.jsx';
 import { CrystalPreview } from '../materials.jsx';
-import { EmptyState, Icon, Skeleton, StatusBadge, formatDate, formatDuration, navigate, useInterval, useToast } from '../ui.jsx';
+import { EmptyState, Icon, Skeleton, StatusBadge, formatDate, formatDuration, navigate, runEstimate, useInterval, useToast } from '../ui.jsx';
 import { prefillTool } from './tools.jsx';
 
 const FILTERS = [['', 'All'], ['running,queued', 'Active'], ['succeeded', 'Succeeded'], ['failed', 'Failed'], ['cancelled', 'Cancelled']];
@@ -78,7 +78,7 @@ export function Library({ runId }) {
 }
 
 function RunDetail({ runId, onChanged }) {
-  const { reportError, catalog } = useWorkspace();
+  const { reportError, catalog, runs } = useWorkspace();
   const toast = useToast();
   const [run, setRun] = useState(null);
   const [missing, setMissing] = useState(false);
@@ -131,6 +131,7 @@ function RunDetail({ runId, onChanged }) {
     {isActive(run.status) && <div className="progress-block">
       <div className="progress"><span /></div>
       <p className="muted">{run.status === 'queued' ? `Waiting in queue${run.queue_position ? ` (position ${run.queue_position})` : ''}…` : 'Running — results appear here automatically.'}</p>
+      <p className="muted">{runEstimate(run, runs)}</p>
     </div>}
     {run.message && <div className={'alert ' + (run.status === 'failed' ? 'alert-error' : run.status === 'succeeded' ? 'alert-success' : 'alert-info')}>
       <Icon name={run.status === 'failed' ? 'alert' : run.status === 'succeeded' ? 'check' : 'info'} size={16} /><span>{run.message}</span></div>}

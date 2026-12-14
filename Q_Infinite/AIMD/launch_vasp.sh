@@ -14,7 +14,8 @@ if ! type module >/dev/null 2>&1; then case $- in *u*) set +u; source /etc/profi
 if [[ -n ${Q_INFINITE_VASP_MODULE:-} ]]; then module load "$Q_INFINITE_VASP_MODULE"; fi
 
 if [[ -n ${Q_INFINITE_CLUSTER:-} ]]; then
-    exec bash -lc "$VASP_COMMAND"
+    # Keep the cluster's own srun first when the VASP module brings another Slurm version.
+    exec bash -lc "${Q_INFINITE_SLURM_BIN:+PATH=$Q_INFINITE_SLURM_BIN:\$PATH; }$VASP_COMMAND"
 fi
 
 case "$MPI_LAUNCHER" in

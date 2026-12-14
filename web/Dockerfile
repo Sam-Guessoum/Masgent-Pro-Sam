@@ -26,7 +26,7 @@ COPY streamlit_app/assets/neb ./streamlit_app/assets/neb
 COPY streamlit_app/assets/ml ./streamlit_app/assets/ml
 COPY Q_Infinite/AIMD ./Q_Infinite/AIMD
 COPY Q_Infinite/common ./Q_Infinite/common
-COPY web/server.py web/catalog_merge.py web/cluster.py ./web/
+COPY web/server.py web/catalog_merge.py web/cluster.py web/cluster_queue.py ./web/
 COPY --from=frontend /frontend/dist ./web/dist
 USER masgent
 EXPOSE 8080

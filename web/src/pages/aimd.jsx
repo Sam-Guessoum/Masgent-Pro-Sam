@@ -1,15 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, encodeFile } from '../api.js';
 import { useWorkspace } from '../context.js';
+import { ConnectForm, JobBadge, JobProgress, Labelled, useClusterQueue } from '../cluster.jsx';
 import { DropZone, Icon, formatDate, useInterval, useToast } from '../ui.jsx';
 
 const SAVED_KEY = 'masgent-aimd-cluster';
 const CLUSTER_FIELDS = ['partition', 'nodes', 'ntasks', 'walltime', 'memory', 'constraint', 'account', 'vasp_module',
   'potcar_root', 'remote_base', 'setup'];
-const STATUS = {
-  draft: ['Ready to submit', 'info'], submitting: ['Submitting', 'info'], submitted: ['Submitted', 'success'],
-  failed: ['Not submitted', 'danger'], unknown: ['Check the cluster', 'warning'],
-};
 const start = {
   name: '', temperatures: '600, 800, 1000, 1200', target_steps: 10000, equilibration_steps: 2000, potim_fs: 2,
   supercell_multiplier: 8, mobile_element: '', mobile_charge: '', defects: [], defect_charge: 0, encut: 520,
@@ -212,26 +209,16 @@ function Section({ title, note, children }) {
     <div className="form-grid">{children}</div></fieldset>;
 }
 
-function Labelled({ label, hint, optional, children }) {
-  return <label className="field"><span className="field-label">{label}{optional && <span className="optional">optional</span>}</span>
-    {children}{hint && <small className="field-hint">{hint}</small>}</label>;
-}
-
-function Badge({ status }) {
-  const [label, tone] = STATUS[status] || [status, 'muted'];
-  return <span className={'badge badge-' + tone}>{status === 'submitting' && <span className="pulse-dot" aria-hidden="true" />}{label}</span>;
-}
-
 function JobList({ jobs, open }) {
   if (!jobs.length) return null;
-  return <section><h3>Submitted jobs</h3><ul className="aimd-jobs">
+  return <section><div className="section-head"><h3>Submitted jobs</h3><a className="btn btn-ghost btn-sm" href="#/jobs"><Icon name="clock" size={14} /> View job queue</a></div><ul className="aimd-jobs">
     {jobs.map(job => <li key={job.id}><button type="button" className="aimd-job" onClick={() => open(job.id)}>
       <span><strong>{job.name}</strong><small>{formatDate(job.submitted || job.created)}{job.array_job_id ? ` · Slurm ${job.array_job_id}` : ''}</small></span>
-      <Badge status={job.status} /></button></li>)}
+      <JobBadge job={job} /></button></li>)}
   </ul></section>;
 }
 
-function JobReview({ job, setJob, cluster, setCluster, onFinished, back }) {
+export function JobReview({ job, setJob, cluster, setCluster, onFinished, back, backLabel }) {
   const { reportError } = useWorkspace();
   const toast = useToast();
   const [file, setFile] = useState('INCAR');
@@ -240,6 +227,9 @@ function JobReview({ job, setJob, cluster, setCluster, onFinished, back }) {
   const { summary } = job;
   const { resources } = summary;
   const sendable = ['draft', 'failed'].includes(job.status);
+  const followed = Boolean(job.array_job_id);
+  const { queue, refresh } = useClusterQueue(followed);
+  const tracked = queue?.items.find(item => item.id === job.id) || job;
 
   useInterval(async () => {
     try {
@@ -272,14 +262,21 @@ function JobReview({ job, setJob, cluster, setCluster, onFinished, back }) {
   ];
 
   return <div className="stack">
-    <div className="aimd-review-head"><div><h3>{job.name}</h3><Badge status={job.status} /></div>
+    <div className="aimd-review-head"><div><h3>{job.name}</h3><JobBadge job={tracked} /></div>
       <div className="form-actions">
-        <button className="btn btn-ghost btn-sm" onClick={back} disabled={job.status === 'submitting'}>{sendable ? 'Edit settings' : 'Back to the form'}</button>
+        <button className="btn btn-ghost btn-sm" onClick={back} disabled={job.status === 'submitting'}>{backLabel || (sendable ? 'Edit settings' : 'Back to the form')}</button>
+        {followed && !backLabel && <a className="btn btn-ghost btn-sm" href="#/jobs"><Icon name="clock" size={14} /> View job queue</a>}
         <a className="btn btn-ghost btn-sm" href={`/api/cluster/aimd/jobs/${job.id}/archive`}><Icon name="download" size={14} /> Download job files</a>
       </div></div>
     {job.status === 'submitting' && <p className="alert alert-info" role="status"><span className="spinner" /> {job.message}</p>}
-    {job.status === 'submitted' && <p className="alert alert-success"><Icon name="check" size={16} /> Slurm accepted the job. Follow it on the cluster with squeue -j {job.array_job_id}.</p>}
+    {job.status === 'submitted' && <p className="alert alert-success"><Icon name="check" size={16} /> Slurm accepted the job as {job.array_job_id}.</p>}
     {['failed', 'unknown'].includes(job.status) && <p className={'alert alert-' + (job.status === 'failed' ? 'error' : 'warning')} role="alert"><Icon name="alert" size={16} /> {job.message}</p>}
+    {followed && queue?.error && <p className="alert alert-warning" role="alert"><Icon name="alert" size={16} /> {queue.error}</p>}
+    {tracked.live ? <JobProgress live={tracked.live} /> : followed && (queue
+      ? queue.connected && !queue.error && <p className="muted">Progress is shown for jobs submitted with the connected account.</p>
+      : <p className="muted" role="status"><span className="spinner" /> Reading the Slurm queue…</p>)}
+    {followed && queue && !queue.connected && tracked.live?.state !== 'finished' && <section className="card inset">
+      <ConnectForm host={queue.host} onConnected={state => { setCluster(state); refresh(); }} /></section>}
     <dl className="kv">{facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
     {summary.warnings.length > 0 && <div className="alert alert-warning"><Icon name="alert" size={16} />
       <ul>{summary.warnings.map(text => <li key={text}>{text}</li>)}</ul></div>}
@@ -306,37 +303,4 @@ function JobReview({ job, setJob, cluster, setCluster, onFinished, back }) {
       {error && <p className="alert alert-error" role="alert"><Icon name="alert" size={16} /> {error}</p>}
     </section>}
   </div>;
-}
-
-function ConnectForm({ host, onConnected }) {
-  const { reportError } = useWorkspace();
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
-  const [code, setCode] = useState('');
-  const [prompt, setPrompt] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-
-  async function connect(event) {
-    event.preventDefault();
-    setBusy(true); setError('');
-    try { onConnected(await api('/cluster/connect', { username: username.trim(), password, code })); }
-    catch (err) {
-      if (err.status === 401) reportError(err);
-      setError(err.message); setCode('');
-      if (err.prompt) setPrompt(err.prompt); else setPassword('');
-    } finally { setBusy(false); }
-  }
-
-  return <form className="stack" onSubmit={connect}>
-    <div><h3>Connect to {host}</h3>
-      <p className="muted">Use your cluster login. Your password opens this connection only and is not saved. It closes when you sign out or after 30 idle minutes.</p></div>
-    <div className="form-grid">
-      <Labelled label="Username"><input type="text" required autoComplete="username" spellCheck={false} value={username} onChange={event => setUsername(event.target.value)} /></Labelled>
-      <Labelled label="Password"><input type="password" required autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} /></Labelled>
-      {prompt && <Labelled label="Second step" hint={prompt}><input type="text" required autoComplete="one-time-code" value={code} onChange={event => setCode(event.target.value)} /></Labelled>}
-    </div>
-    {error && <p className="alert alert-error" role="alert"><Icon name="alert" size={16} /> {error}</p>}
-    <div><button className="btn btn-primary" disabled={busy}>{busy ? <><span className="spinner spinner-light" /> Connecting…</> : 'Connect'}</button></div>
-  </form>;
 }
