@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { api, encodeFile, MAX_UPLOAD } from '../api.js';
+import { api, encodeFile } from '../api.js';
 import { useWorkspace } from '../context.js';
+import { AimdPanel } from './aimd.jsx';
 import { ApiKeyForm } from './apikey.jsx';
-import { EmptyState, Icon, Markdown, groupIcons, navigate, runtimeLabels, useToast } from '../ui.jsx';
+import { DropZone, EmptyState, Icon, Markdown, groupIcons, navigate, runtimeLabels, useToast } from '../ui.jsx';
 
 const PREFILL_KEY = 'masgent-prefill';
 export function prefillTool(tool, values) {
@@ -57,20 +58,28 @@ export function ToolsPage({ page, toolId }) {
   </div>;
 }
 
+const AIMD_TOOL = 'generate_vasp_workflow_of_aimd';
+
 function ToolPanel({ tool }) {
   const [showHelp, setShowHelp] = useState(false);
+  const [filesOnly, setFilesOnly] = useState(false);
+  const onCluster = tool.id === AIMD_TOOL && !filesOnly;
   return <section className="tool-panel card slide-in" aria-labelledby="tool-title">
     <div className="tool-panel-head">
       <div>
         <h2 id="tool-title">{tool.title}</h2>
         <p className="muted">{tool.description}</p>
       </div>
-      <div className="chips">
+      {!onCluster && <div className="chips">
         <span className={'chip runtime-' + tool.runtime}><Icon name="clock" size={13} /> {runtimeLabels[tool.runtime] || tool.runtime}</span>
         {tool.cli && <span className="chip" title="Masgent CLI menu entry">CLI {tool.cli}</span>}
-      </div>
+      </div>}
     </div>
-    {tool.help && <div className={'help-box' + (showHelp ? ' open' : '')}>
+    {tool.id === AIMD_TOOL && !tool.local_unavailable && <div className="segmented" role="radiogroup" aria-label="Where to run">
+      <button type="button" role="radio" aria-checked={!filesOnly} onClick={() => setFilesOnly(false)}>Run on the cluster</button>
+      <button type="button" role="radio" aria-checked={filesOnly} onClick={() => setFilesOnly(true)}>Generate VASP files only</button>
+    </div>}
+    {tool.help && !onCluster && <div className={'help-box' + (showHelp ? ' open' : '')}>
       <button type="button" className="help-toggle" aria-expanded={showHelp} onClick={() => setShowHelp(!showHelp)}>
         <Icon name="info" size={16} /> About this tool <Icon name="chevron" size={14} className="chev" />
       </button>
@@ -79,7 +88,7 @@ function ToolPanel({ tool }) {
     {tool.unavailable && tool.id === 'generate_vasp_poscar' ? <div className="card inset"><ApiKeyForm /></div> : null}
     {tool.unavailable && tool.id !== 'generate_vasp_poscar' ? <div className="alert alert-warning"><Icon name="alert" size={18} />
       <div><strong>This tool needs server setup.</strong><p>{tool.unavailable}</p><a href="#/system">Check system status</a></div></div> : null}
-    {!tool.unavailable && <ToolForm tool={tool} />}
+    {onCluster ? <AimdPanel /> : !tool.unavailable && <ToolForm tool={tool} />}
   </section>;
 }
 
@@ -304,33 +313,6 @@ function Field({ field, value, set, upload, setUpload, examples, material, struc
     <span className="field-label" id={id + '-label'}><label htmlFor={id}>{field.label}</label>{range}</span>
     {control}{hint}{extra}
   </div>;
-}
-
-function DropZone({ accept, file, onFile, label, required }) {
-  const input = useRef(null);
-  const [drag, setDrag] = useState(false);
-  const [error, setError] = useState('');
-  const take = files => {
-    const chosen = files?.[0];
-    if (!chosen) return;
-    if (chosen.size > MAX_UPLOAD) { setError('Files must be 10 MB or smaller.'); return; }
-    setError('');
-    onFile(chosen);
-  };
-  if (file) return <div className="file-chip"><Icon name="file" size={16} /><span>{file.name}</span>
-    <small>{(file.size / 1024).toFixed(1)} KB</small>
-    <button type="button" className="icon-button" aria-label={'Remove ' + file.name}
-      onClick={() => { onFile(null); if (input.current) input.current.value = ''; }}><Icon name="close" size={14} /></button></div>;
-  return <>
-    <div className={'dropzone' + (drag ? ' dragging' : '')} role="button" tabIndex={0}
-      onClick={() => input.current?.click()} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); input.current?.click(); } }}
-      onDragOver={event => { event.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)}
-      onDrop={event => { event.preventDefault(); setDrag(false); take(event.dataTransfer.files); }}>
-      <Icon name="upload" size={18} /><span><strong>{label}</strong> — drop here or click to browse</span>
-      <input ref={input} type="file" accept={accept} hidden required={required} onChange={event => take(event.target.files)} />
-    </div>
-    {error && <small className="field-error">{error}</small>}
-  </>;
 }
 
 function SqsEditor({ value, set, elements }) {

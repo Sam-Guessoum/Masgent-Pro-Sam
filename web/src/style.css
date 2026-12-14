@@ -815,3 +815,23 @@ input[type=search]::-webkit-search-cancel-button { cursor: pointer; }
 .record-choice label { display: grid; gap: .35rem; font-weight: 600; font-size: .88rem; }
 .record-choice select { width: 100%; }
 .link-button { background: none; border: 0; padding: 0; color: var(--accent-text); text-decoration: underline; font: inherit; cursor: pointer; }
+
+/* AIMD cluster jobs */
+.aimd-section { border: 0; margin: 0; padding: 1.1rem 0 0; border-top: 1px solid var(--border); min-width: 0; display: grid; gap: .8rem; }
+.aimd-section legend { float: left; width: 100%; padding: 0; font-weight: 700; }
+.aimd-section > .muted { font-size: .84rem; margin-top: -.5rem; }
+.aimd-defect { display: grid; grid-template-columns: 1.2fr .8fr 1fr 1.2fr auto; gap: .5rem; align-items: center; }
+.aimd-advanced { border-top: 1px solid var(--border); padding-top: 1.1rem; }
+.aimd-advanced summary { cursor: pointer; font-weight: 700; }
+.aimd-advanced[open] summary { margin-bottom: 1rem; }
+.aimd-review-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .8rem; }
+.aimd-review-head > div:first-child { display: flex; align-items: center; gap: .6rem; }
+.aimd-file { margin: .6rem 0 .4rem; max-height: 20rem; }
+.aimd-sites, .alert ul { margin: .3rem 0 0; padding-left: 1.1rem; font-size: .86rem; }
+.alert ul { margin: 0; }
+.aimd-jobs { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .4rem; }
+.aimd-job { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .6rem .8rem; text-align: left;
+  color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; font: inherit; }
+.aimd-job:hover { border-color: var(--accent); }
+.aimd-job small { display: block; color: var(--text-3); }
+@media (max-width: 640px) { .aimd-defect { grid-template-columns: 1fr 1fr; } }

@@ -24,6 +24,7 @@ from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 WEB = Path(__file__).resolve().parent
 sys.path[:0] = [str(WEB), str(WEB.parent / "streamlit_app")]
 
+from cluster import register_cluster
 from catalog_merge import CombinedSearch, Skipped, SourceError, make_record
 from core import examples, parsers
 from core.catalog import PAGES
@@ -35,6 +36,7 @@ from core.paths import UnsafePathError
 
 MLP_TOOL = "run_simulation_using_mlps"
 MLP_STEP_LIMIT = 2000
+AIMD_TOOL = "generate_vasp_workflow_of_aimd"
 MLP_PACKAGES = {"CHGNet": "chgnet", "SevenNet": "sevenn", "Orb-v3": "orb_models", "MatterSim": "mattersim"}
 TOOLS = (
     "convert_structure_format",
@@ -119,6 +121,10 @@ def create_app():
                 return "This workflow requires a licensed VASP pseudopotential library configured on the host."
         return None
 
+    def page_locked(tool):
+        """AIMD stays open without local POTCARs: its page can also submit to the cluster, which has its own."""
+        return None if tool == AIMD_TOOL else unavailable_reason(tool)
+
     def field_options(field):
         if field.ui.kind == "csv":
             return [name for name in examples.ML_FILES if name.endswith(("compositions)", "properties)")) and examples.ml_path(name)]
@@ -193,6 +199,7 @@ def create_app():
 
     @app.post("/api/logout")
     def sign_out():
+        close_cluster_connection()
         session.clear()
         return {"authenticated": False}
 
@@ -223,7 +230,7 @@ def create_app():
             tools.append(dict(id=tool, title=ui.title, group=PAGES[ui.page][0], page=ui.page, section=ui.section,
                               description=ui.summary, help=ui.help, runtime=ui.runtime, cli=ui.cli,
                               keywords=ui.keywords, presets=tool_presets(tool, fields),
-                              unavailable=unavailable_reason(tool), fields=[
+                              unavailable=page_locked(tool), local_unavailable=unavailable_reason(tool), fields=[
                 dict(name=f.name, label=f.ui.label or f.name, kind=f.ui.kind, type=f.spec.base_type,
                      default=field_default(f), options=field_options(f), labels=f.ui.option_labels,
                      help=f.ui.help, placeholder=f.ui.placeholder, step=f.ui.step,
@@ -425,10 +432,41 @@ def create_app():
             "active_runs": len(manager.active_ids()),
             "run_counts": counts,
             "tools_total": len(fields_by_tool),
-            "tools_available": sum(1 for tool in fields_by_tool if not unavailable_reason(tool)),
+            "tools_available": sum(1 for tool in fields_by_tool if not page_locked(tool)),
         }
 
     register_assistant(app, manager, storage)
+
+    def load_structure(value):
+        """Read a structure chosen or uploaded on the AIMD page as ``(structure, error response)``."""
+        from pymatgen.io.vasp import Poscar
+
+        field = next(f for f in fields_by_tool[AIMD_TOOL] if f.ui.kind == "structure")
+        try:
+            value = validated_value(field, value, examples_list, None, (None, None))
+        except ValueError:
+            return None, ({"error": "Choose or upload a structure."}, 400)
+        if isinstance(value, dict):
+            with TemporaryDirectory(dir=storage.root / "uploads") as folder:
+                try:
+                    path = stage_upload(value, "structure", Path(folder))
+                    structure = Poscar.from_file(path, check_for_potcar=False).structure
+                except (ValueError, TypeError, OSError, IndexError):
+                    return None, ({"error": "Could not read this structure. Use an ordered POSCAR or CIF with at most 128 sites."}, 422)
+        elif value.startswith("example:"):
+            path = examples.structure_path(value.removeprefix("example:"))
+            structure = Poscar.from_file(path, check_for_potcar=False).structure
+        else:
+            provider, _, entry = value.partition(":")
+            structure, error = mp_structure(entry) if provider == "mp" else public_structure(provider, entry)
+            if error:
+                return None, error
+            if not structure.is_ordered or len(structure) > 128:
+                return None, ({"error": "AIMD needs an ordered crystal with at most 128 sites."}, 422)
+        structure.remove_oxidation_states()
+        return structure, None
+
+    close_cluster_connection = register_cluster(app, storage, load_structure)
 
     def result_path(run_id, name):
         run = find_run(run_id)

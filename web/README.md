@@ -28,6 +28,18 @@ Choose **All sources** in the catalog list to search the bundled crystals, Mater
 
 Searching an element, by typing its symbol or selecting it in the periodic table, lists materials that contain it. Each catalog is read in order of element count, pure elements first, up to 200 records per element count. A search reads 100 records per catalog. **Load more records** raises this in steps to 500. Crystals with more than 200 sites, or with unreadable geometry, are listed without being compared. Without `MP_API_KEY` the search covers the other catalogs. Record IDs are looked up only in the catalog they belong to.
 
+## AIMD jobs on the cluster
+
+**DFT workflows → AIMD: generate** builds an AIMD job from a form, shows its files for review, then uploads it to the WPI Turing cluster and submits it to Slurm. It uses the scripts in `Q_Infinite/AIMD` and `Q_Infinite/common`; defaults come from the `wpi` profile in `Q_Infinite/common/cluster_profiles.json`. POTCARs are read from a library folder on the cluster, so none is needed on this server.
+
+Each user connects with their own cluster username and password. The password is used once and not stored. The connection belongs to that browser session and closes on sign-out or after 30 idle minutes. The server must be able to reach the cluster (campus network or VPN) and must already trust its host key: run `ssh turing.wpi.edu` once on the server, or point `MASGENT_HPC_KNOWN_HOSTS` at a `known_hosts` file.
+
+| Variable | Default |
+| --- | --- |
+| `MASGENT_HPC_HOST` | `turing.wpi.edu` |
+| `MASGENT_HPC_PORT` | `22` |
+| `MASGENT_HPC_KNOWN_HOSTS` | Optional extra `known_hosts` file, needed in Docker |
+
 ## Materials Project and ML potentials
 
 Set `MP_API_KEY` as a host secret to enable the authenticated Materials Project catalog. Browse by formula, material ID, or periodic-table elements. Result pages fetch crystal coordinates on demand.

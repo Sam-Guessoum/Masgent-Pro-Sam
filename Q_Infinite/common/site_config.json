@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "python": "python3",
+  "description": "Non-POTCAR site defaults. POTCAR remains centralized in potcar_config.json; Q_INFINITE_ROOT is derived and is not stored."
+}

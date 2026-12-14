@@ -1,0 +1,36 @@
+# VASP large/binary run outputs -- not meaningfully diffable, regenerable from INCAR/POSCAR/POTCAR
+WAVECAR
+WAVECAR.*
+CHG
+CHGCAR
+CHGCAR.*
+PROCAR
+LOCPOT
+ELFCAR
+vasprun*.xml
+XDATCAR
+PCDAT
+REPORT
+TMPCAR
+DOSCAR
+DOSCAR_*
+AECCAR0
+AECCAR1
+AECCAR2
+OUTCAR
+OUTCAR_*
+
+# POTCAR: licensed pseudopotential data, should not be redistributed via VCS
+POTCAR
+
+# Slurm/job logs
+slurm-*.out
+*.out.corrupt-*
+
+# Python
+__pycache__/
+*.pyc
+
+# Archives
+*.tar
+*.tar.gz

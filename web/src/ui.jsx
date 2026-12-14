@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { MAX_UPLOAD } from './api.js';
 
 /* ------------------------------------------------------------------ icons */
 const paths = {
@@ -215,4 +216,31 @@ export function useInterval(callback, delay) {
     const id = setInterval(() => saved.current(), delay);
     return () => clearInterval(id);
   }, [delay]);
+}
+
+export function DropZone({ accept, file, onFile, label, required }) {
+  const input = useRef(null);
+  const [drag, setDrag] = useState(false);
+  const [error, setError] = useState('');
+  const take = files => {
+    const chosen = files?.[0];
+    if (!chosen) return;
+    if (chosen.size > MAX_UPLOAD) { setError('Files must be 10 MB or smaller.'); return; }
+    setError('');
+    onFile(chosen);
+  };
+  if (file) return <div className="file-chip"><Icon name="file" size={16} /><span>{file.name}</span>
+    <small>{(file.size / 1024).toFixed(1)} KB</small>
+    <button type="button" className="icon-button" aria-label={'Remove ' + file.name}
+      onClick={() => { onFile(null); if (input.current) input.current.value = ''; }}><Icon name="close" size={14} /></button></div>;
+  return <>
+    <div className={'dropzone' + (drag ? ' dragging' : '')} role="button" tabIndex={0}
+      onClick={() => input.current?.click()} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); input.current?.click(); } }}
+      onDragOver={event => { event.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)}
+      onDrop={event => { event.preventDefault(); setDrag(false); take(event.dataTransfer.files); }}>
+      <Icon name="upload" size={18} /><span><strong>{label}</strong> — drop here or click to browse</span>
+      <input ref={input} type="file" accept={accept} hidden required={required} onChange={event => take(event.target.files)} />
+    </div>
+    {error && <small className="field-error">{error}</small>}
+  </>;
 }

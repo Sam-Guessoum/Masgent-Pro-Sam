@@ -1,0 +1,3 @@
+# These files run on Linux clusters: keep LF endings on every platform.
+* text=auto eol=lf
+Ycell binary
