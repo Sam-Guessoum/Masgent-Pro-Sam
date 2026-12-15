@@ -138,7 +138,7 @@ function RunDetail({ runId, onChanged }) {
     <div className="action-bar">
       {isActive(run.status) && <button className="btn btn-danger btn-sm" onClick={() => act('cancel', {}, 'Cancellation requested.')}><Icon name="stop" size={14} /> Cancel</button>}
       {!isActive(run.status) && !run.trashed && tool && run.params && <button className="btn btn-ghost btn-sm" onClick={rerun} disabled={Boolean(tool.unavailable)}><Icon name="refresh" size={14} /> Run again</button>}
-      {!isActive(run.status) && <a className="btn btn-ghost btn-sm" href={`/api/runs/${encodeURIComponent(runId)}/archive`}><Icon name="download" size={14} /> Download ZIP</a>}
+      {!isActive(run.status) && <a className="btn btn-ghost btn-sm" href={`./api/runs/${encodeURIComponent(runId)}/archive`}><Icon name="download" size={14} /> Download ZIP</a>}
       {!isActive(run.status) && !run.trashed && <button className="btn btn-ghost btn-sm danger-text" onClick={async () => {
         await act('trash', {}, 'Moved to trash.'); navigate('results');
       }}><Icon name="trash" size={14} /> Delete</button>}
@@ -184,7 +184,7 @@ function FileList({ run }) {
           <span className="file-name">{parts.length > 1 && <small>{parts.slice(0, -1).join('/')}/</small>}{parts.at(-1)}</span>
           {previewable.test(file) && <button className="btn btn-ghost btn-sm" aria-pressed={preview === file} onClick={() => setPreview(preview === file ? '' : file)}>
             <Icon name="cube" size={14} /> {preview === file ? 'Hide 3D' : 'View 3D'}</button>}
-          <a className="btn btn-ghost btn-sm" href={`/api/runs/${encodeURIComponent(run.run_id)}/files/${path}`} aria-label={'Download ' + file}><Icon name="download" size={14} /></a>
+          <a className="btn btn-ghost btn-sm" href={`./api/runs/${encodeURIComponent(run.run_id)}/files/${path}`} aria-label={'Download ' + file}><Icon name="download" size={14} /></a>
         </li>;
       })}
     </ul>

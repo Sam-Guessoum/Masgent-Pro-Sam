@@ -18,7 +18,7 @@ export function CalculationResults({ run, api, onError }) {
   const activeStructure = structures.includes(pickedStructure) ? pickedStructure : structures[0];
   const active = datasets.includes(picked) ? picked : datasets[0];
   const metrics = Object.entries(run.metrics || {});
-  const base = `/api/runs/${encodeURIComponent(run.run_id)}`;
+  const base = `./api/runs/${encodeURIComponent(run.run_id)}`;
 
   if (!plots.length && !active && !metrics.length && !activeStructure) {
     return run.status === 'succeeded'

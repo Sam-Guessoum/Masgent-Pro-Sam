@@ -980,3 +980,26 @@ input[type=search]::-webkit-search-cancel-button { cursor: pointer; }
 [data-theme="dark"] { --bond-line: #8e9ab4; --label-halo: rgba(10, 16, 32, .85); }
 .structure-block { display: grid; gap: .8rem; }
 .element-readout > span:last-child.muted { font-weight: 450; font-size: .88rem; }
+
+/* ==========================================================================
+   Compute connections (institution-hosted workspaces)
+   ========================================================================== */
+.cluster-connections { display: grid; gap: .55rem; margin-top: 1.4rem; padding-top: 1.1rem; border-top: 1px solid var(--border); }
+.cluster-connections h2 { display: flex; align-items: center; gap: .45rem; margin: 0; font-size: .78rem; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; color: var(--text-2); }
+.cluster-current { display: flex; align-items: center; gap: .5rem; margin: 0; font-size: .85rem; color: var(--success, #10b981); }
+.cluster-link { display: flex; align-items: center; justify-content: space-between; gap: .8rem; padding: .7rem .85rem; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface); color: var(--text); text-decoration: none; transition: border-color var(--fast), transform var(--fast) var(--ease), box-shadow var(--fast); }
+.cluster-link:hover { border-color: var(--accent); transform: translateY(-1px); box-shadow: var(--shadow-sm, 0 4px 12px -6px rgba(0, 0, 0, .2)); text-decoration: none; }
+.cluster-link span { display: grid; gap: .2rem; min-width: 0; }
+.cluster-link b { font-size: .9rem; font-weight: 620; }
+.cluster-link small { font-size: .76rem; line-height: 1.4; color: var(--text-2); }
+.cluster-link > svg { flex: none; color: var(--accent); }
+/* Sidebar variant: sits on the dark sidebar above the account card. */
+.cluster-connections.compact { margin-top: auto; padding: .9rem .4rem 0; border-top-color: rgba(255, 255, 255, .08); gap: .4rem; }
+.cluster-connections.compact h2 { font-size: .66rem; color: #6f7fa3; }
+.cluster-connections.compact .cluster-current { font-size: .78rem; color: #6ee7b7; }
+.cluster-connections.compact .cluster-link { padding: .45rem .6rem; border-color: rgba(255, 255, 255, .1); border-radius: 9px; background: rgba(255, 255, 255, .04); color: var(--sidebar-text); }
+.cluster-connections.compact .cluster-link:hover { background: rgba(255, 255, 255, .08); color: #fff; border-color: rgba(255, 255, 255, .2); box-shadow: none; }
+.cluster-connections.compact .cluster-link b { font-size: .8rem; font-weight: 560; }
+.cluster-connections.compact + .account { margin-top: 0; }
+.cluster-session { margin: -.3rem .4rem 0; font-size: .74rem; line-height: 1.4; color: rgba(241, 244, 251, .55); }

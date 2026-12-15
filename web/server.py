@@ -3,6 +3,7 @@ import base64
 import csv
 import hmac
 from importlib.util import find_spec
+import json
 import math
 import os
 import re
@@ -75,10 +76,36 @@ ACTIVE_STATUSES = {"queued", "running"}
 RUN_ID = re.compile(r"[A-Za-z0-9_.-]{1,120}")
 
 
+def cluster_options():
+    options = json.loads(os.environ.get("MASGENT_WEB_CLUSTER_OPTIONS", "null"))
+    if options is None:
+        return [{"name": "WPI Turing", "url": "https://ondemand.turing.wpi.edu/",
+                 "portal_only": True}]
+    if not isinstance(options, list):
+        raise ValueError("MASGENT_WEB_CLUSTER_OPTIONS must be a JSON array.")
+    for option in options:
+        if (not isinstance(option, dict) or not isinstance(option.get("name"), str)
+                or not option["name"].strip() or not isinstance(option.get("url"), str)
+                or not isinstance(option.get("portal_only", False), bool)):
+            raise ValueError("Each cluster needs a name, HTTPS URL, and optional portal_only flag.")
+        url = urlsplit(option["url"])
+        if (url.scheme != "https" or not url.hostname or url.username is not None
+                or url.fragment or any(ord(c) <= 32 or c == "\\" for c in option["url"])):
+            raise ValueError("Cluster launch URLs must use HTTPS and contain no credentials or fragment.")
+    return [{k: option[k] for k in ("name", "url", "portal_only") if k in option}
+            for option in options]
+
+
 def create_app():
     password = os.environ.get("MASGENT_WEB_PASSWORD", "")
     secret = os.environ.get("MASGENT_WEB_SESSION_KEY", "")
-    if len(password) < 20 or len(secret) < 32 or password == secret:
+    upstream_auth = os.environ.get("MASGENT_WEB_AUTH") == "remote-user"
+    cluster_name = os.environ.get("MASGENT_WEB_CLUSTER_NAME", "").strip()
+    clusters = cluster_options()
+    device = os.environ.get("MASGENT_WEB_DEVICE", "cpu")
+    if device not in {"cpu", "auto"}:
+        raise ValueError("MASGENT_WEB_DEVICE must be cpu or auto.")
+    if not upstream_auth and (len(password) < 20 or len(secret) < 32 or password == secret):
         raise RuntimeError("Set a shared password of at least 20 characters and a separate 32-character session key.")
 
     app = Flask(__name__, static_folder=None)
@@ -92,7 +119,18 @@ def create_app():
         SESSION_REFRESH_EACH_REQUEST=False,
         MAX_CONTENT_LENGTH=16 * 1024 * 1024,
     )
-    storage = Storage(os.environ.get("MASGENT_WEB_DATA", "masgent_projects/web"))
+    data_root = Path(os.environ.get("MASGENT_WEB_DATA", "masgent_projects/web"))
+    username = None
+    if upstream_auth:
+        if not cluster_name or not os.geteuid() or "MASGENT_WEB_DATA" not in os.environ:
+            raise RuntimeError("Upstream authentication requires a named cluster, non-root user and private data directory.")
+        import pwd  # Unix-only; institution-hosted mode runs on the cluster's Linux nodes.
+        username = pwd.getpwuid(os.geteuid()).pw_name
+        data_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        stat = data_root.stat()
+        if stat.st_uid != os.geteuid() or stat.st_mode & 0o077:
+            raise RuntimeError("The workspace data directory must be owned by the current user and private.")
+    storage = Storage(data_root)
     # Keys pasted in the UI live in <data folder>/.env, which persists with the runs and is writable in Docker.
     os.environ.setdefault("MASGENT_UI_CONFIG_DIR", str(storage.root))
     manager = RunManager(storage, max_concurrent=1, warm_spares=0)
@@ -149,12 +187,19 @@ def create_app():
     submit_lock = Lock()
     failures = []
 
+    def authenticated():
+        if upstream_auth:
+            return request.environ.get("REMOTE_USER") == username
+        return bool(session.get("authenticated"))
+
     @app.before_request
     def require_session():
+        if upstream_auth and not authenticated():
+            abort(401)
         if request.method == "POST" and request.headers.get("X-Masgent-Request") != "1":
             abort(403)
         if request.path.startswith("/api/") and request.path != "/api/session":
-            if not session.get("authenticated"):
+            if not authenticated():
                 abort(401)
 
     @app.after_request
@@ -170,16 +215,23 @@ def create_app():
 
     @app.get("/api/session")
     def session_status():
-        if not session.get("authenticated"):
-            return {"authenticated": False}
+        connection = {"upstream_auth": upstream_auth, "cluster_name": cluster_name, "clusters": clusters}
+        if not authenticated():
+            return {"authenticated": False, **connection}
+        if upstream_auth:
+            return {"authenticated": True, "signed_in_at": None, "expires_at": None,
+                    "access": "Institution sign-in (" + username + ")", "workspace": storage.root.name or "web",
+                    "version": masgent_version(), **connection}
         signed_in = session.get("signed_in_at")
         return {"authenticated": True, "signed_in_at": signed_in,
                 "expires_at": signed_in + int(lifetime.total_seconds()) if signed_in else None,
                 "access": "Shared workspace password", "workspace": storage.root.name or "web",
-                "version": masgent_version()}
+                "version": masgent_version(), **connection}
 
     @app.post("/api/session")
     def sign_in():
+        if upstream_auth:
+            abort(405)
         supplied = (request.get_json(silent=True) or {})
         supplied = supplied.get("password") if isinstance(supplied, dict) else None
         if not isinstance(supplied, str):
@@ -200,6 +252,8 @@ def create_app():
 
     @app.post("/api/logout")
     def sign_out():
+        if upstream_auth:
+            abort(405)
         session.clear()
         return {"authenticated": False}
 
@@ -312,7 +366,7 @@ def create_app():
                 errors = validate(tool, examples.resolve_params(params))
                 if errors:
                     return {"error": " ".join(errors)}, 400
-                run_id = manager.submit(tool, params, device="cpu", origin="web")
+                run_id = manager.submit(tool, params, device=device, origin="web")
         # Keep the form values (never file contents) so the run can be repeated from the library.
         form = {key: value for key, value in raw.items()
                 if key in {f.name for f in fields_by_tool[tool]} and not isinstance(value, dict)}

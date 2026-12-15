@@ -18,21 +18,22 @@ try {
 } catch { /* storage unavailable */ }
 
 function App() {
+  const [connection, setConnection] = useState({ clusters: [] });
   const [authenticated, setAuthenticated] = useState(null);
   const [error, setError] = useState('');
   const [theme, toggleTheme] = useTheme();
 
   useEffect(() => {
-    api('/session').then(data => setAuthenticated(data.authenticated))
+    api('/session').then(data => { setConnection({ clusters: [], ...data }); setAuthenticated(data.authenticated); })
       .catch(() => { setAuthenticated(false); setError('Cannot reach the Masgent server. Check that it is running.'); });
   }, []);
 
   if (authenticated) {
-    return <Workspace theme={theme} toggleTheme={toggleTheme}
+    return <Workspace theme={theme} toggleTheme={toggleTheme} connection={connection}
       signOut={async () => { await api('/logout', {}).catch(() => {}); setAuthenticated(false); }}
       sessionEnded={() => { setAuthenticated(false); setError('Your session ended. Sign in again to continue.'); }} />;
   }
-  return <SignIn checking={authenticated === null} initialError={error}
+  return <SignIn checking={authenticated === null} initialError={error} connection={connection}
     onSignedIn={() => { setError(''); setAuthenticated(true); }} theme={theme} toggleTheme={toggleTheme} />;
 }
 
@@ -48,7 +49,22 @@ export function Brand({ compact }) {
   </div>;
 }
 
-function SignIn({ checking, initialError, onSignedIn, theme, toggleTheme }) {
+/** Institution compute links (e.g. an Open OnDemand portal) configured by the operator. */
+function ClusterConnections({ connection, compact }) {
+  if (!connection.cluster_name && !connection.clusters?.length) return null;
+  return <section className={'cluster-connections' + (compact ? ' compact' : '')} aria-label="Compute connections">
+    <h2><Icon name="bolt" size={compact ? 13 : 15} /> Compute connections</h2>
+    {connection.cluster_name && <p className="cluster-current"><span className="pulse-dot" /> Running on {connection.cluster_name}</p>}
+    {connection.clusters.map(cluster => <a key={cluster.url} className="cluster-link" href={cluster.url} rel="noreferrer">
+      <span><b>{cluster.portal_only ? `Open ${cluster.name} portal` : `Sign in with ${cluster.name}`}</b>
+        {!compact && <small>{cluster.portal_only ? 'Sign in at the institution. A Masgent workspace must be installed there to run jobs.'
+          : 'Continue to the institution’s sign-in and Masgent workspace.'}</small>}</span>
+      <Icon name="arrowRight" size={14} />
+    </a>)}
+  </section>;
+}
+
+function SignIn({ checking, initialError, onSignedIn, theme, toggleTheme, connection }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError);
   const [show, setShow] = useState(false);
@@ -72,6 +88,7 @@ function SignIn({ checking, initialError, onSignedIn, theme, toggleTheme }) {
       <h1>Welcome back</h1>
       <p className="muted">Sign in to build crystals, prepare VASP workflows, run ML potentials and analyse results.</p>
       {checking ? <div className="sign-in-check"><span className="spinner" /> Checking your session…</div> :
+        connection.upstream_auth ? <p className="alert alert-info" role="status"><Icon name="info" size={16} /> Sign in through your institution’s portal to open this workspace.</p> :
         <form onSubmit={submit}>
           <label className="field">Workspace password
             <span className="input-affix">
@@ -84,11 +101,12 @@ function SignIn({ checking, initialError, onSignedIn, theme, toggleTheme }) {
           </button>
         </form>}
       {error && <p className="alert alert-error" role="alert"><Icon name="alert" size={16} /> {error}</p>}
+      <ClusterConnections connection={connection} />
     </div>
   </main>;
 }
 
-function Workspace({ signOut, sessionEnded, theme, toggleTheme }) {
+function Workspace({ signOut, sessionEnded, theme, toggleTheme, connection }) {
   const toast = useToast();
   const route = useHashRoute();
   const [catalog, setCatalog] = useState(null);
@@ -212,8 +230,10 @@ function Workspace({ signOut, sessionEnded, theme, toggleTheme }) {
           {link('system', 'System status', 'gauge')}
           {link('help', 'Help & guide', 'help')}
         </nav>
+        <ClusterConnections connection={connection} compact />
         <AccountCard theme={theme} toggleTheme={toggleTheme} />
-        <button className="nav-link nav-signout" onClick={signOut}><Icon name="logout" /><span>Sign out</span></button>
+        {connection.upstream_auth ? <p className="cluster-session">Manage sign-out in your institution’s portal.</p>
+          : <button className="nav-link nav-signout" onClick={signOut}><Icon name="logout" /><span>Sign out</span></button>}
       </aside>
       <div className="scrim" onClick={() => setNavOpen(false)} aria-hidden="true" />
       <div className="main-column">

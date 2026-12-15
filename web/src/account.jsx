@@ -54,12 +54,13 @@ export function AccountCard({ theme, toggleTheme }) {
         <button className="account-mini" aria-label="Save name"><Icon name="check" size={14} /></button>
       </form> : <button type="button" className="account-rename" onClick={() => { setDraft(name); setEditing(true); }}>
         <Icon name="file" size={13} /> {name ? 'Change display name' : 'Set a display name'}</button>}
-      <p className="account-hint">Shown only in this browser. Everyone with the password shares one workspace.</p>
+      <p className="account-hint">Shown only in this browser. {info?.upstream_auth ? 'This workspace is private to your institution account.' : 'Everyone with the password shares one workspace.'}</p>
 
       <dl className="account-facts">
         <div><dt>Access</dt><dd>{info?.access || 'Shared password'}</dd></div>
         <div><dt>Signed in</dt><dd>{info?.signed_in_at ? clock(info.signed_in_at) : '—'}</dd></div>
         <div><dt>Session ends</dt><dd>{info?.expires_at ? `in ${remaining(info.expires_at)}` : '—'}</dd></div>
+        {info?.cluster_name && <div><dt>Compute</dt><dd>{info.cluster_name}</dd></div>}
         <div><dt>Workspace</dt><dd>{info?.workspace || '—'} · {location.host}</dd></div>
         <div><dt>Runs</dt><dd>{runs.length} total · {done} completed{active ? ` · ${active} active` : ''}</dd></div>
         <div><dt>Materials Project</dt><dd>{keys ? (keys.mp ? 'Connected' : 'Not connected') : '…'}</dd></div>
