@@ -129,7 +129,7 @@ def _floats(*keys: str) -> Callable[[dict], dict]:
 
 def _folder_has(kind: str, patterns: list[str]) -> Callable[[dict], list[str]]:
     key = {"convergence": "convergence_tests_dir", "eos": "eos_dir", "elastic": "elastic_constants_dir",
-           "aimd": "aimd_dir", "neb": "neb_dir"}[kind]
+           "aimd": "aimd_dir", "neb": "neb_dir", "dos_band": "dos_band_dir"}[kind]
 
     def v(p: dict) -> list[str]:
         d = p.get(key)
@@ -439,6 +439,40 @@ CATALOG: list[UiTool] = [
                                                     "final_poscar_path": "example:NEB final image (La-Ni-O)", "num_images": 5}},
         keywords=["neb", "barrier", "migration", "transition state", "nudged elastic band"],
     ),
+    UiTool(
+        id="generate_vasp_workflow_of_dos_band", func="generate_vasp_workflow_of_dos_band", title="DOS & band structure: generate",
+        page="workflows", section="DOS & band", cli="1.3.6", runtime="seconds",
+        summary="Chained relax → SCF → DOS → band-structure VASP workflow with one Slurm script.",
+        help=("**What it does:** prepares four stages that run in order from one `RUN_ME.sh`: an ISIF=3 relaxation (restarted from "
+              "CONTCAR until converged), a self-consistent run that writes CHGCAR, a dense non-self-consistent mesh for the "
+              "tetrahedron DOS with element projections, and a non-self-consistent band structure along a high-symmetry k-path. "
+              "Finished stages are marked and skipped on resubmission.\n\n"
+              "**Spin:** *auto* turns on spin polarization (ISPIN=2, Materials Project moments) only when a d- or f-block element is present.\n\n"
+              "**k-path:** *Standard primitive* (Setyawan–Curtarolo) converts the cell to its standard primitive form and uses the familiar labels; "
+              "*Keep my cell* (Latimer–Munro) builds the path for the cell exactly as given, for supercells, defect or magnetically ordered cells.\n\n"
+              "**POTCAR:** written when a pseudopotential library is configured; otherwise `POTCAR.spec` lists the symbols to use."),
+        fields={"poscar_path": FieldUI(kind=S, label="Structure"),
+                "include_relaxation": FieldUI(kind="toggle", label="Relax the structure first (ISIF=3)", default=True),
+                "spin_mode": FieldUI(kind="segmented", label="Spin", options=["auto", "non_spin_polarized", "ferromagnetic"],
+                                     option_labels={"auto": "Auto", "non_spin_polarized": "Non-spin-polarized", "ferromagnetic": "Ferromagnetic"},
+                                     default="auto"),
+                "use_hubbard_u": FieldUI(kind="toggle", label="Apply PBE+U where Materials Project defines U", default=True),
+                "kpath_convention": FieldUI(kind="segmented", label="Band k-path", options=["setyawan_curtarolo", "latimer_munro"],
+                                            option_labels={"setyawan_curtarolo": "Standard primitive (Γ, X, L …)", "latimer_munro": "Keep my cell (supercells, magnetic order)"},
+                                            default="setyawan_curtarolo"),
+                "relax_kppa": FieldUI(kind="int", label="Relaxation k-points per atom", min=10, max=200000, default=1000),
+                "scf_kppa": FieldUI(kind="int", label="SCF k-points per atom", min=10, max=200000, default=3000),
+                "dos_kppa": FieldUI(kind="int", label="DOS k-points per atom", min=10, max=200000, default=8000),
+                "band_divisions": FieldUI(kind="int", label="Points per band-path segment", min=5, max=200, default=40),
+                "nedos": FieldUI(kind="int", label="DOS grid points (NEDOS)", min=301, max=20001, default=3001)},
+        presets={"Diamond Si": {"poscar_path": "example:Diamond Si"},
+                 "Zinc-blende GaAs": {"poscar_path": "example:Zinc-blende GaAs"},
+                 "NiO (spin-polarized, PBE+U)": {"poscar_path": "example:Rock-salt NiO", "spin_mode": "ferromagnetic"},
+                 "fcc Al (metal)": EX_AL},
+        order=["poscar_path", "include_relaxation", "spin_mode", "use_hubbard_u", "kpath_convention",
+               "relax_kppa", "scf_kppa", "dos_kppa", "band_divisions", "nedos"],
+        keywords=["dos", "density of states", "band", "band structure", "band gap", "electronic structure", "kpath", "pdos"],
+    ),
     # ============================================================ DFT WORKFLOWS: analyze
     UiTool(
         id="analyze_vasp_workflow_of_convergence_tests", func="analyze_vasp_workflow_of_convergence_tests", title="Convergence tests: analyze",
@@ -490,6 +524,20 @@ CATALOG: list[UiTool] = [
         presets={"Masgent example": {"neb_dir": "example_folder:neb"}},
         validators=[_folder_has("neb", ["0*/OUTCAR", "[0-9][0-9]/OUTCAR"])],
         keywords=["neb", "analysis", "barrier"],
+    ),
+    UiTool(
+        id="analyze_vasp_workflow_of_dos_band", func="analyze_vasp_workflow_of_dos_band", title="DOS & band structure: analyze",
+        page="workflows", section="DOS & band", cli="1.4.6", runtime="seconds", needs=["VASP_OUTPUTS"],
+        summary="Band gap, band structure along the k-path, total and element-projected DOS.",
+        help=("Upload the finished `dos_band_calculations` folder as a ZIP (at least `03_dos/vasprun.xml` and/or `04_band/vasprun.xml`, "
+              "plus `04_band/KPOINTS` for the k-point labels). Energies are plotted relative to the valence-band maximum for "
+              "semiconductors and to the Fermi level for metals; spin-down DOS is drawn as negative. Outputs: the combined plot, "
+              "`band_gap.json` (gap, direct/indirect, VBM, CBM, transition), `band_data.csv` and `dos_data.csv`."),
+        fields={"dos_band_dir": FieldUI(kind="folder", label="DOS & band results folder", folder_kind="dos_band"),
+                "energy_min": FieldUI(kind="float", label="Energy window: minimum (eV)", min=-30, max=0, step=0.5, default=-4.0),
+                "energy_max": FieldUI(kind="float", label="Energy window: maximum (eV)", min=0, max=30, step=0.5, default=4.0)},
+        validators=[_folder_has("dos_band", ["**/03_dos/vasprun.xml", "**/04_band/vasprun.xml"])],
+        keywords=["dos", "band", "band gap", "analysis", "electronic structure", "pdos"],
     ),
     # ============================================================ MLP
     UiTool(
