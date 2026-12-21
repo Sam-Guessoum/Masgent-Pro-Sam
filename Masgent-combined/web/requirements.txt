@@ -1,0 +1,16 @@
+Flask>=3.1,<4
+gunicorn>=23,<24
+ase
+colorama
+h5py
+joblib
+numpy
+pandas
+paramiko>=4,<5
+pydantic>=2,<3
+pymatgen
+pymatgen-analysis-defects
+python-dotenv
+requests>=2.32,<3
+seaborn
+scikit-learn
