@@ -20,6 +20,7 @@ RUN pip install --no-cache-dir -r web/requirements.txt \
        fi \
     && useradd --create-home --uid 10001 masgent \
     && mkdir /data && chown masgent:masgent /data
+COPY pyproject.toml ./
 COPY src ./src
 COPY streamlit_app/core ./streamlit_app/core
 COPY streamlit_app/assets/structures ./streamlit_app/assets/structures
