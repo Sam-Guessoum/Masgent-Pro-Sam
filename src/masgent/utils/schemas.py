@@ -1526,6 +1526,21 @@ class GenerateVaspWorkflowOfDosBand(BaseModel):
             raise ValueError('nedos must be between 301 and 20001.')
         return self
 
+class RunVaspWorkflowOfDosBand(BaseModel):
+    '''
+    Schema for running a generated DOS & band structure workflow on the local VASP engine (Docker)
+    '''
+
+    dos_band_dir: str = Field(..., description='Path to a generated dos_band_calculations folder (RUN_ME.sh, masgent_dos_band.py, POSCAR, POTCAR, stage INCARs).')
+    mpi_ranks: int = Field(8, ge=1, le=64, description='MPI ranks for VASP inside the container.')
+
+    @model_validator(mode='after')
+    def validator(self):
+        if not os.path.isdir(self.dos_band_dir):
+            raise ValueError(f'Folder not found: {self.dos_band_dir}')
+        return self
+
+
 class AnalyzeVaspWorkflowOfDosBand(BaseModel):
     '''
     Schema for analyzing a finished DOS & band structure VASP workflow

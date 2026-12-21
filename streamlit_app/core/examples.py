@@ -54,7 +54,9 @@ ANALYSIS_WHITELIST = {"vasprun.xml", "OUTCAR", "OSZICAR", "XDATCAR", "INCAR", "P
                       "magnetic_selection.json", "electronic_classification.json", "parallel_report.json",
                       "btp2_output_manifest.json", "transport_with_tau.csv", "tau_model.json", "conductivity_vs_temperature.png",
                       "seebeck_BTE_vs_temperature.png", "seebeck_Wang_et_al_vs_temperature.png",
-                      "seebeck_BTE_vs_Wang_et_al.png", "transport_vs_temperature.png"}
+                      "seebeck_BTE_vs_Wang_et_al.png", "transport_vs_temperature.png",
+                      # Generated DOS & band workflow (run on the local VASP engine).
+                      "RUN_ME.sh", "masgent_dos_band.py", "POTCAR", "POSCAR.bulk_seed"}
 
 
 def structure_path(name: str) -> Path | None:

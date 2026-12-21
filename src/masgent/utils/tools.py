@@ -2152,6 +2152,27 @@ def analyze_vasp_workflow_of_neb(
 _DOS_BAND_DIR = 'dos_band_calculations'
 
 
+def _write_dos_band_potcar(root, labels):
+    '''Write root/POTCAR from the configured PBE library; return (written, reason it was not).'''
+    from pymatgen.io.vasp import Potcar
+    from masgent.utils import dos_band_pipeline as dbp
+
+    if not os.environ.get('PMG_VASP_PSP_DIR'):
+        return False, 'no POTCAR library is configured'
+    errors = []
+    for functional in ('PBE_54', 'PBE'):
+        try:
+            dbp.write_text(Path(root) / 'POTCAR', str(Potcar(labels, functional=functional)))
+            return True, ''
+        except Exception as error:
+            errors.append(f'{functional}: {error}')
+    detail = '; '.join(errors)
+    if 'Invalid argument' in detail or 'cloud' in detail.lower() or 'Permission' in detail:
+        return False, ('a POTCAR file of ' + ', '.join(labels) + ' could not be read; if the library is in Dropbox or '
+                       'OneDrive, start the sync app and make the folder available offline')
+    return False, f'{", ".join(labels)} not found in the POTCAR library ({detail})'
+
+
 def _dos_band_readme(report, settings, potcar_written):
     btp2 = settings['btp2']
     mode = settings['relaxation_mode']
@@ -2284,18 +2305,10 @@ def generate_vasp_workflow_of_dos_band(
         if relaxation_mode == 'bulk_robust':
             shutil.copy2(root / 'POSCAR', root / 'POSCAR.bulk_seed')
 
-        potcar_written = False
-        for functional in ('PBE_54', 'PBE'):
-            try:
-                potcar = Potcar(report['potcar'], functional=functional)
-                dbp.write_text(root / 'POTCAR', str(potcar))
-                potcar_written = True
-                break
-            except Exception:
-                continue
+        potcar_written, potcar_error = _write_dos_band_potcar(root, report['potcar'])
         if not potcar_written:
             dbp.write_text(root / 'POTCAR.spec',
-                           '# VASP pseudopotentials are licensed; none is configured on this machine.\n'
+                           f'# No POTCAR was written: {potcar_error}\n'
                            '# Concatenate these PBE PAW datasets, in this order, into POTCAR:\n'
                            + ' '.join(report['potcar']) + '\n')
 
@@ -2314,7 +2327,7 @@ def generate_vasp_workflow_of_dos_band(
                         f'(method {report["method"]}, {"magnetic" if report["magnetic"] else "nonmagnetic"}). '
                         f'Stages: {" -> ".join(stages)}. '
                         + ('POTCAR written. ' if potcar_written else
-                           f'No POTCAR library is configured: build POTCAR from {" ".join(report["potcar"])} (see POTCAR.spec). ')
+                           f'No POTCAR written ({potcar_error}): build POTCAR from {" ".join(report["potcar"])} (see POTCAR.spec). ')
                         + 'Submit RUN_ME.sh on the cluster.'),
             'dos_band_files': files,
             'atoms': report['natoms'],
@@ -2324,6 +2337,171 @@ def generate_vasp_workflow_of_dos_band(
         return {
             'status': 'error',
             'message': f'VASP DOS/band workflow generation failed: {str(e)}'
+        }
+
+
+VASP_DOCKER_IMAGE = os.environ.get('MASGENT_VASP_IMAGE', 'masgent-vasp-py:6.2.1')
+
+# Removes the VASP container when the run's worker process disappears (the run was cancelled or killed).
+_CONTAINER_WATCHDOG = r'''
+import os, subprocess, sys, time
+pid, name = int(sys.argv[1]), sys.argv[2]
+def alive(p):
+    if os.name == "nt":
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {p}", "/NH"], capture_output=True, text=True,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        return str(p) in out
+    try:
+        os.kill(p, 0)
+        return True
+    except OSError:
+        return False
+while True:
+    time.sleep(2)
+    running = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", name], capture_output=True, text=True,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip() == "true"
+    if not running:
+        break
+    if not alive(pid):
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        break
+'''
+
+
+def _start_container_watchdog(name):
+    import subprocess, sys, tempfile
+    script = Path(tempfile.gettempdir()) / 'masgent_vasp_watchdog.py'
+    script.write_text(_CONTAINER_WATCHDOG, encoding='utf-8')
+    args = [sys.executable, str(script), str(os.getpid()), name]
+    try:
+        if os.name == 'nt':
+            # Launched through `start` so the watchdog is not a child of this process (a cancel kills the process tree).
+            subprocess.Popen(['cmd', '/c', 'start', '', '/b'] + args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        else:
+            subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+    except OSError:
+        pass
+
+
+def local_vasp_engine():
+    '''(available, reason): whether Docker and the local VASP image are present on this machine.'''
+    import subprocess
+    if not shutil.which('docker'):
+        return False, 'Docker is not installed on this machine.'
+    try:
+        probe = subprocess.run(['docker', 'image', 'inspect', VASP_DOCKER_IMAGE], capture_output=True, text=True, timeout=30,
+                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except (OSError, subprocess.TimeoutExpired):
+        return False, 'Docker is not responding; start Docker Desktop.'
+    if probe.returncode != 0:
+        if 'daemon' in (probe.stderr or '').lower() or 'pipe' in (probe.stderr or '').lower():
+            return False, 'Docker is not running; start Docker Desktop.'
+        return False, f'The local VASP image {VASP_DOCKER_IMAGE} is not built on this machine.'
+    return True, ''
+
+
+@with_metadata(schemas.ToolMetadata(
+    name='Run VASP workflow of density of states (DOS) and band structure calculations',
+    description='Run a generated DOS & band structure workflow (RUN_ME.sh) on the local VASP engine (Docker) and analyze it: band structure + DOS figure, band gap, BoltzTraP2 transport and the written graph analysis',
+    requires=['dos_band_dir'],
+    optional=['mpi_ranks'],
+    defaults={'mpi_ranks': 8},
+    prereqs=[],
+))
+def run_vasp_workflow_of_dos_band(
+    dos_band_dir: str,
+    mpi_ranks: int = 8,
+) -> dict:
+    '''
+    Run VASP workflow of density of states (DOS) and band structure calculations
+    '''
+    try:
+        schemas.RunVaspWorkflowOfDosBand(dos_band_dir=dos_band_dir, mpi_ranks=mpi_ranks)
+    except Exception as e:
+        return {
+            'status': 'error',
+            'message': f'Invalid input parameters: {str(e)}'
+        }
+
+    try:
+        import json, subprocess, uuid
+        from masgent.utils import dos_band_pipeline as dbp
+
+        base = Path(dos_band_dir)
+        scripts = sorted(base.rglob('workflow_settings.json'), key=lambda p: len(p.parts))
+        source = next((p.parent for p in scripts if (p.parent / 'POSCAR').is_file()), None)
+        if source is None:
+            return {'status': 'error',
+                    'message': 'No generated DOS & band workflow found (workflow_settings.json and POSCAR). '
+                               'Choose the output of "DOS & band structure: generate".'}
+        if (source / '04_band' / 'vasprun.xml').is_file() and (source / '02_scf' / 'EIGENVAL').is_file():
+            return {'status': 'error',
+                    'message': 'This workflow has already been run. Use "DOS & band structure: analyze" on it.'}
+
+        available, reason = local_vasp_engine()
+        if not available:
+            return {'status': 'error',
+                    'message': f'{reason} Run RUN_ME.sh on your cluster instead, then upload the finished folder to '
+                               '"DOS & band structure: analyze".'}
+
+        out_dir = Path(os.environ.get('MASGENT_SESSION_RUNS_DIR') or source.parent)
+        work = out_dir / _DOS_BAND_DIR
+        if work.resolve() != source.resolve():
+            if work.exists():
+                shutil.rmtree(work)
+            shutil.copytree(source, work)
+        settings = dbp.load_settings(work)
+        (work / '05_btp2').mkdir(exist_ok=True)  # empty in a generated folder, so not kept when the folder is staged
+        # The helper and job script come from this Masgent version (an uploaded folder may lack them).
+        dbp.write_text(work / 'masgent_dos_band.py', Path(dbp.__file__).read_text(encoding='utf-8'))
+        dbp.write_text(work / 'RUN_ME.sh', dbp.run_script(settings))
+        if not (work / 'POTCAR').is_file():
+            report = json.loads((work / 'workflow_report.json').read_text()) if (work / 'workflow_report.json').is_file() else {}
+            labels = report.get('potcar') or dbp.potcar_labels(Poscar.from_file(work / 'POSCAR').site_symbols)
+            written, why = _write_dos_band_potcar(work, labels)
+            if not written:
+                return {'status': 'error', 'message': f'Cannot run VASP without a POTCAR: {why}.'}
+
+        name = f'masgent-vasp-{uuid.uuid4().hex[:10]}'
+        command = ['docker', 'run', '--rm', '--name', name, '-v', f'{work.resolve()}:/work', '-w', '/work',
+                   '-e', f'VASP_COMMAND=mpirun -np {mpi_ranks} vasp_std', '-e', f'SLURM_NTASKS={mpi_ranks}',
+                   VASP_DOCKER_IMAGE, 'bash', '-c', 'bash RUN_ME.sh 2>&1 | tee pipeline.log; exit ${PIPESTATUS[0]}']
+        print(f'Running the DOS & band workflow on local VASP ({VASP_DOCKER_IMAGE}, {mpi_ranks} MPI ranks, container {name}).',
+              flush=True)
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8',
+                                   errors='replace', creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        _start_container_watchdog(name)
+        tail = []
+        for line in process.stdout:
+            print(line.rstrip(), flush=True)
+            tail = (tail + [line.rstrip()])[-15:]
+        status = process.wait()
+
+        # Wavefunctions and charge densities are large and not needed for the analysis (02_scf/CHGCAR is kept for reruns).
+        for pattern in ('WAVECAR', 'CHG', 'CHGCAR', 'PROCAR', 'vaspwave.h5'):
+            for path in work.rglob(pattern):
+                if path.is_file() and not (pattern == 'CHGCAR' and path.parent.name == '02_scf'):
+                    path.unlink()
+
+        if status != 0 or not (work / '04_band' / 'vasprun.xml').is_file():
+            return {'status': 'error',
+                    'message': f'The VASP workflow stopped (exit {status}). Last lines of pipeline.log: ' + ' | '.join(tail[-6:])}
+
+        result = analyze_vasp_workflow_of_dos_band(str(work))
+        if result.get('status') == 'success':
+            # The analysis copied every figure to the top of the run; drop the duplicates inside the calculation folder.
+            for figure in work.rglob('*.png'):
+                figure.unlink()
+            result['message'] = 'Ran the DOS & band workflow on local VASP. ' + result['message']
+        return result
+
+    except Exception as e:
+        return {
+            'status': 'error',
+            'message': f'Error running the VASP DOS/band workflow: {str(e)}'
         }
 
 

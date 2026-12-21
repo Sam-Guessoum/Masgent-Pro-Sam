@@ -108,6 +108,17 @@ function RunDetail({ runId, onChanged }) {
     try { await api(`/runs/${encodeURIComponent(runId)}/${path}`, body); if (message) toast(message, { tone: 'success' }); await load(); onChanged(); }
     catch (error) { reportError(error); }
   };
+  const vaspTool = catalog.tools.find(item => item.id === 'run_vasp_workflow_of_dos_band');
+  const canRunVasp = run.tool === 'generate_vasp_workflow_of_dos_band' && run.status === 'succeeded' && !run.trashed && vaspTool;
+  const runVasp = async () => {
+    try {
+      const data = await api('/runs', { tool: vaspTool.id, label: `${run.label || run.title} · local VASP`,
+        params: { dos_band_dir: { run: run.run_id }, mpi_ranks: 8 } });
+      toast('VASP run started. Progress is in its Log tab; the graphs and Analysis appear when it finishes.', { tone: 'success' });
+      onChanged();
+      navigate('results', data.run_id);
+    } catch (error) { reportError(error); }
+  };
   const rerun = () => {
     if (!tool) return;
     prefillTool(tool.id, run.params || {});
@@ -140,6 +151,9 @@ function RunDetail({ runId, onChanged }) {
     <div className="action-bar">
       {isActive(run.status) && <button className="btn btn-danger btn-sm" onClick={() => act('cancel', {}, 'Cancellation requested.')}><Icon name="stop" size={14} /> Cancel</button>}
       {!isActive(run.status) && !run.trashed && tool && run.params && <button className="btn btn-ghost btn-sm" onClick={rerun} disabled={Boolean(tool.unavailable)}><Icon name="refresh" size={14} /> Run again</button>}
+      {canRunVasp && <button className="btn btn-primary btn-sm" onClick={runVasp} disabled={Boolean(vaspTool.unavailable)}
+        title={vaspTool.unavailable || 'Run this workflow with the VASP engine on this machine, then analyze it'}>
+        <Icon name="play" size={14} /> Run on local VASP</button>}
       {!isActive(run.status) && <a className="btn btn-ghost btn-sm" href={`./api/runs/${encodeURIComponent(runId)}/archive`}><Icon name="download" size={14} /> Download ZIP</a>}
       {!isActive(run.status) && !run.trashed && <button className="btn btn-ghost btn-sm danger-text" onClick={async () => {
         await act('trash', {}, 'Moved to trash.'); navigate('results');

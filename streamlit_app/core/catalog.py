@@ -144,6 +144,28 @@ def _folder_has(kind: str, patterns: list[str]) -> Callable[[dict], list[str]]:
     return v
 
 
+def _dos_band_results(p: dict) -> list[str]:
+    errors = _folder_has("dos_band", ["**/04_band/vasprun.xml"])(p)
+    if errors and p.get("dos_band_dir") and Path(str(p["dos_band_dir"])).is_dir():
+        root = Path(str(p["dos_band_dir"]))
+        if any(root.glob("**/workflow_settings.json")) and not any(root.glob("**/04_band/vasprun.xml")):
+            return ["dos_band_dir: this is a generated workflow that has not been run yet (no VASP results such as "
+                    "04_band/vasprun.xml). Run it first: open the generate run in the Results library and click "
+                    "“Run on local VASP”, or run RUN_ME.sh on your cluster and upload the finished folder here."]
+    return errors
+
+
+def _dos_band_generated(p: dict) -> list[str]:
+    d = p.get("dos_band_dir")
+    if not d:
+        return ["dos_band_dir: choose the output of “DOS & band structure: generate”."]
+    root = Path(str(d))
+    if not root.is_dir() or not any(root.glob("**/workflow_settings.json")):
+        return ["dos_band_dir: no generated DOS & band workflow found (workflow_settings.json). "
+                "Use the ZIP of a “DOS & band structure: generate” run."]
+    return []
+
+
 def _defect_amount(p: dict) -> list[str]:
     v = p.get("defect_amount")
     if v is None:
@@ -481,6 +503,23 @@ CATALOG: list[UiTool] = [
         keywords=["dos", "density of states", "band", "band structure", "band gap", "electronic structure", "kpath", "pdos",
                   "boltztrap", "transport", "seebeck", "conductivity", "magnetic", "q_infinite"],
     ),
+    UiTool(
+        id="run_vasp_workflow_of_dos_band", func="run_vasp_workflow_of_dos_band", title="DOS & band structure: run on local VASP",
+        page="workflows", section="DOS & band", cli="1.3.6", runtime="long",
+        summary="Run a generated DOS & band workflow on this machine's VASP engine (Docker), then analyze it automatically.",
+        help=("Runs `RUN_ME.sh` of a **DOS & band structure: generate** run with the local VASP engine (Docker image "
+              "`masgent-vasp-py`, VASP 6 with pymatgen, SeeK-path and BoltzTraP2), streaming progress to the Log tab. When it "
+              "finishes, the run shows `band_dos_elements.png`, the band gap, the BoltzTraP2 transport figures and the "
+              "**Analysis** tab, exactly as **DOS & band structure: analyze** would.\n\n"
+              "Quicker: open the generate run in the Results library and click **Run on local VASP**.\n\n"
+              "**Time:** minutes for the VASP stages of a small cell; BoltzTraP2 transport adds roughly 20–30 minutes. "
+              "Cancelling the run stops the VASP container."),
+        fields={"dos_band_dir": FieldUI(kind="folder", label="Generated DOS & band workflow (ZIP of the generate run)",
+                                        folder_kind="dos_band"),
+                "mpi_ranks": FieldUI(kind="int", label="MPI ranks", min=1, max=64, default=8)},
+        validators=[_dos_band_generated],
+        keywords=["dos", "band", "run", "vasp", "docker", "local", "execute", "calculate"],
+    ),
     # ============================================================ DFT WORKFLOWS: analyze
     UiTool(
         id="analyze_vasp_workflow_of_convergence_tests", func="analyze_vasp_workflow_of_convergence_tests", title="Convergence tests: analyze",
@@ -546,7 +585,7 @@ CATALOG: list[UiTool] = [
               "**Band gap** (`band_gap.json`): gap along the band path, direct or indirect, and the transition.\n\n"
               "**Transport** (`05_btp2/by_doping/<doping>/`): conductivity and Seebeck coefficient (BTE and Wang et al.) vs temperature."),
         fields={"dos_band_dir": FieldUI(kind="folder", label="DOS & band results folder", folder_kind="dos_band")},
-        validators=[_folder_has("dos_band", ["**/04_band/vasprun.xml"])],
+        validators=[_dos_band_results],
         keywords=["dos", "band", "band gap", "analysis", "electronic structure", "pdos", "boltztrap", "seebeck", "conductivity"],
     ),
     # ============================================================ MLP
