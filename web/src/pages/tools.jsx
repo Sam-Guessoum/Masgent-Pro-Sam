@@ -91,6 +91,7 @@ function ToolPanel({ tool }) {
     {tool.unavailable && tool.id === 'generate_vasp_poscar' ? <div className="card inset"><ApiKeyForm /></div> : null}
     {tool.unavailable && tool.id !== 'generate_vasp_poscar' ? <div className="alert alert-warning"><Icon name="alert" size={18} />
       <div><strong>This tool needs server setup.</strong><p>{tool.unavailable}</p><a href="#/system">Check system status</a></div></div> : null}
+    <ReferenceFigures tool={tool} />
     {tool.id === "run_simulation_using_mlps" && <MlpBenchmark />}
     {onCluster ? <AimdPanel /> : !tool.unavailable && <ToolForm tool={tool} />}
   </section>;
@@ -382,3 +383,263 @@ function SqsEditor({ value, set, elements }) {
   </div>;
 }
 
+
+const figureIndex = {
+  "encut_tests": [
+    "Plane-wave cutoff convergence",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/1.%20Density%20Functional%20Theory%20(DFT)%20Simulations/1.3%20Standard%20VASP%20Workflow%20Preparation%20and%20Output%20Analysis/convergence_tests/encut_tests.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "kpoint_tests": [
+    "K-point sampling convergence",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/1.%20Density%20Functional%20Theory%20(DFT)%20Simulations/1.3%20Standard%20VASP%20Workflow%20Preparation%20and%20Output%20Analysis/convergence_tests/kpoint_tests.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "eos_curve": [
+    "Energy\u2013volume fit",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/1.%20Density%20Functional%20Theory%20(DFT)%20Simulations/1.3%20Standard%20VASP%20Workflow%20Preparation%20and%20Output%20Analysis/eos_calculations/eos_curve.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "elastic": [
+    "Elastic stiffness \u00b7 Hill bulk modulus 173.31 GPa, shear modulus 66.07 GPa",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/1.%20Density%20Functional%20Theory%20(DFT)%20Simulations/1.3%20Standard%20VASP%20Workflow%20Preparation%20and%20Output%20Analysis/elastic_constants/elastic_constants.txt",
+    "Replotted from IMPDGroup/Masgent \u00b7 elastic_constants.txt"
+  ],
+  "aimd_arrhenius_plot": [
+    "Diffusion versus inverse temperature",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/1.%20Density%20Functional%20Theory%20(DFT)%20Simulations/1.3%20Standard%20VASP%20Workflow%20Preparation%20and%20Output%20Analysis/aimd_simulations/aimd_arrhenius_plot.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "neb_energy_profile": [
+    "Migration energy along the reaction path",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/1.%20Density%20Functional%20Theory%20(DFT)%20Simulations/1.3%20Standard%20VASP%20Workflow%20Preparation%20and%20Output%20Analysis/neb_calculations/neb_energy_profile.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "study_history": [
+    "Optuna trial history",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/3.%20Simple%20Machine%20Learning%20for%20Materials%20Science/machine_learning/ml_model_design/study_history.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "study_importance": [
+    "Hyperparameter importance",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/3.%20Simple%20Machine%20Learning%20for%20Materials%20Science/machine_learning/ml_model_design/study_importance.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "correlation_matrix": [
+    "Feature correlations",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/3.%20Simple%20Machine%20Learning%20for%20Materials%20Science/machine_learning/ml_feature_analysis/correlation_matrix.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "loss": [
+    "Training and validation loss",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/3.%20Simple%20Machine%20Learning%20for%20Materials%20Science/machine_learning/ml_model_training/loss.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "pred_vs_true_fcc_hf": [
+    "Predicted versus reference formation enthalpy",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/3.%20Simple%20Machine%20Learning%20for%20Materials%20Science/machine_learning/ml_model_training/pred_vs_true_fcc_hf.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "md_log": [
+    "Molecular dynamics trajectory",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/2.%20Fast%20Simulations%20Using%20Machine%20Learning%20Potentials%20(MLPs)/mlps_simulation/CHGNet/md/md_log.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "liu-4": [
+    "Figure 4 \u00b7 Crystal viewer",
+    "https://doi.org/10.1039/D6DD00043F",
+    "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
+  ],
+  "liu-5": [
+    "Figure 5 \u00b7 Vacancies, substitutions and interstitials",
+    "https://doi.org/10.1039/D6DD00043F",
+    "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
+  ],
+  "liu-6": [
+    "Figure 6 \u00b7 Supercell and disordered alloy (SQS)",
+    "https://doi.org/10.1039/D6DD00043F",
+    "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
+  ],
+  "liu-7": [
+    "Figure 7 \u00b7 Slabs and interfaces",
+    "https://doi.org/10.1039/D6DD00043F",
+    "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
+  ],
+  "liu-8": [
+    "Figure 8 \u00b7 VASP workflow directory layouts",
+    "https://doi.org/10.1039/D6DD00043F",
+    "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
+  ],
+  "liu-9": [
+    "Figure 9 \u00b7 ML potential workflow",
+    "https://doi.org/10.1039/D6DD00043F",
+    "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
+  ],
+  "liu-10": [
+    "Figure 10 \u00b7 Machine learning workflows",
+    "https://doi.org/10.1039/D6DD00043F",
+    "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
+  ],
+  "liu-11": [
+    "Figure 11 \u00b7 ML potential benchmarks",
+    "https://doi.org/10.1039/D6DD00043F",
+    "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
+  ],
+  "liu-12": [
+    "Figure 12 \u00b7 DFT case studies \u00b7 convergence, EOS, diffusion and migration",
+    "https://doi.org/10.1039/D6DD00043F",
+    "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
+  ],
+  "liu-13": [
+    "Figure 13 \u00b7 Al\u2013Co\u2013Cr\u2013Fe\u2013Ni case study",
+    "https://doi.org/10.1039/D6DD00043F",
+    "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
+  ]
+};
+const toolFigures = {
+  "convert_structure_format": [
+    "liu-4"
+  ],
+  "convert_poscar_coordinates": [
+    "liu-4"
+  ],
+  "generate_supercell_from_poscar": [
+    "liu-6"
+  ],
+  "generate_vasp_poscar_with_vacancy_defects": [
+    "liu-5"
+  ],
+  "generate_vasp_poscar_with_substitution_defects": [
+    "liu-5"
+  ],
+  "generate_vasp_poscar_with_interstitial_defects": [
+    "liu-5"
+  ],
+  "generate_surface_slab_from_poscar": [
+    "liu-7"
+  ],
+  "customize_vasp_kpoints_with_accuracy": [
+    "kpoint_tests"
+  ],
+  "generate_interface_from_poscars": [
+    "liu-7"
+  ],
+  "generate_vasp_poscar": [
+    "liu-4"
+  ],
+  "generate_vasp_inputs_from_poscar:incar": [
+    "liu-8"
+  ],
+  "generate_vasp_inputs_from_poscar": [
+    "liu-8"
+  ],
+  "generate_vasp_workflow_of_convergence_tests": [
+    "encut_tests",
+    "kpoint_tests",
+    "liu-12"
+  ],
+  "generate_vasp_workflow_of_eos": [
+    "eos_curve",
+    "liu-12"
+  ],
+  "generate_vasp_workflow_of_elastic_constants": [
+    "elastic"
+  ],
+  "generate_vasp_workflow_of_aimd": [
+    "aimd_arrhenius_plot",
+    "liu-12"
+  ],
+  "generate_vasp_workflow_of_neb": [
+    "neb_energy_profile",
+    "liu-12"
+  ],
+  "generate_vasp_workflow_of_dos_band": [],
+  "analyze_vasp_workflow_of_convergence_tests": [
+    "encut_tests",
+    "kpoint_tests",
+    "liu-12"
+  ],
+  "analyze_vasp_workflow_of_eos": [
+    "eos_curve",
+    "liu-12"
+  ],
+  "analyze_vasp_workflow_of_elastic_constants": [
+    "elastic"
+  ],
+  "analyze_vasp_workflow_of_aimd": [
+    "aimd_arrhenius_plot",
+    "liu-12"
+  ],
+  "analyze_vasp_workflow_of_neb": [
+    "neb_energy_profile",
+    "liu-12"
+  ],
+  "analyze_vasp_workflow_of_dos_band": [],
+  "analyze_features_for_machine_learning": [
+    "correlation_matrix",
+    "liu-13"
+  ],
+  "reduce_dimensions_for_machine_learning": [
+    "liu-10"
+  ],
+  "generate_vasp_inputs_hpc_slurm_script": [
+    "liu-8"
+  ],
+  "generate_sqs_from_poscar": [
+    "liu-6"
+  ],
+  "augment_data_for_machine_learning": [
+    "liu-10"
+  ],
+  "design_model_for_machine_learning": [
+    "study_history",
+    "study_importance",
+    "liu-13"
+  ],
+  "train_model_for_machine_learning": [
+    "loss",
+    "pred_vs_true_fcc_hf",
+    "liu-13"
+  ],
+  "retrain_model_for_machine_learning": [
+    "loss",
+    "pred_vs_true_fcc_hf",
+    "liu-13"
+  ],
+  "model_prediction_for_AlMgSiSc": [
+    "liu-10"
+  ],
+  "model_prediction_for_AlCoCrFeNi": [
+    "liu-10"
+  ],
+  "run_simulation_using_mlps": [
+    "liu-11",
+    "md_log",
+    "liu-9"
+  ]
+};
+
+function ReferenceFigures({ tool }) {
+  const keys = toolFigures[tool.id] || [];
+  const [selected, select] = useState(0);
+  if (!keys.length) return null;
+  const id = keys[selected] || keys[0];
+  const [title, source, credit] = figureIndex[id];
+  const image = './assets/' + id + '.png';
+  return <details className="card inset" open={Boolean(tool.unavailable || tool.local_unavailable)}>
+    <summary><strong>Reference examples ({keys.length})</strong> · Published figures and sample outputs</summary>
+    <p className="muted">These examples use the authors’ inputs. Changing this form does not recalculate them.</p>
+    {keys.length > 1 && <div className="presets">{keys.map((key, i) =>
+      <button type="button" className="preset" key={key} aria-pressed={key === id}
+        onClick={() => select(i)}>{figureIndex[key][0]}</button>)}</div>}
+    <figure>
+      <a href={image} target="_blank" rel="noreferrer">
+        <img key={id} width="100%" loading="lazy" src={image} alt={title} />
+      </a>
+      <figcaption><strong>{title}</strong><br />
+        <a href={source} target="_blank" rel="noreferrer">{credit}</a>
+        {' · '}<a href={image} download>Download PNG</a>
+      </figcaption>
+    </figure>
+  </details>;
+}
