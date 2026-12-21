@@ -1,3 +1,4 @@
+import { initialValues, availablePresets } from './presets.mjs';
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
@@ -90,18 +91,6 @@ function ClusterConnections({ connection }) {
   </section>;
 }
 
-const surfaceExamples = {
-  generate_surface_slab_from_poscar: {
-    label: 'Load Al(111) slab example',
-    inputs: { poscar_path: 'fcc Al (mp-134)', miller_indices: [1, 1, 1], vacuum_thickness: 15, slab_layers: 4 },
-  },
-  generate_interface_from_poscars: {
-    label: 'Load LaCoO₃ / La₂NiO₄ interface example',
-    inputs: { lower_poscar_path: 'Perovskite LaCoO3', upper_poscar_path: 'La2NiO4',
-      lower_hkl: [0, 0, 1], upper_hkl: [0, 0, 1] },
-  },
-};
-
 function Workspace({ connection, signOut, sessionEnded, globalError }) {
   const [catalog, setCatalog] = useState(null);
   const [toolId, setToolId] = useState('');
@@ -147,11 +136,7 @@ function Workspace({ connection, signOut, sessionEnded, globalError }) {
       setRun(null);
       setPreview('');
       setRunId(result.run_id);
-      if (toolId === 'run_simulation_using_mlps' || surfaceExamples[toolId]) {
-        setInlineRun({ id: result.run_id, toolId });
-      } else {
-        setMode('results');
-      }
+      setInlineRun({ id: result.run_id, toolId });
     } catch (error) {
       reportError(error);
     }
@@ -202,7 +187,7 @@ function Workspace({ connection, signOut, sessionEnded, globalError }) {
       {(error || globalError) && <p className="error" role="alert">{error || globalError}</p>}
       {mode === 'explorer' && <MaterialsExplorer api={api} onError={reportError} useMaterial={id => {
         setMaterial(id);
-        if (simulationTool && !simulationTool.unavailable) setToolId(simulationTool.id);
+        setToolId(simulationTool && !simulationTool.unavailable ? simulationTool.id : 'generate_supercell_from_poscar');
         setMode('tools');
       }} />}
       {mode === 'tools' && tool && <>
@@ -213,14 +198,13 @@ function Workspace({ connection, signOut, sessionEnded, globalError }) {
         </div>
         {tool.unavailable ? <p className="panel">{tool.unavailable}</p> :
           <ToolForm key={tool.id} tool={tool} examples={catalog.examples} material={material} submit={submit} />}
-        {(tool.id === 'run_simulation_using_mlps' || surfaceExamples[tool.id]) && <>
+
           {inlineRun?.id === runId && inlineRun.toolId === toolId && <section className="panel runs" aria-label="Current calculation">
-            <h2>{surfaceExamples[tool.id] ? "Generated structures" : "Current simulation"}</h2>
+            <h2>{tool.title} results</h2>
             {runDetails || <p role="status">Loading run status…</p>}
             <button className="secondary" onClick={() => setMode('results')}>Open Results Library</button>
           </section>}
           {tool.id === "run_simulation_using_mlps" && <MlpBenchmark />}
-        </>}
       </>}
       {mode === 'results' && <section className="panel runs" aria-label="Results library">
         <h2>Results library</h2>
@@ -236,15 +220,13 @@ function Workspace({ connection, signOut, sessionEnded, globalError }) {
 }
 
 function ToolForm({ tool, examples, material, submit }) {
-  const [values, setValues] = useState(() => Object.fromEntries(tool.fields.map(field => [
-    field.name, field.kind === 'structure' ? (material ? material : examples[0] || '') : field.default ?? '',
-  ])));
+  const [values, setValues] = useState(() => initialValues(tool, examples, material));
+  const presets = availablePresets(tool, examples);
   const [busy, setBusy] = useState(false);
   const [uploads, setUploads] = useState({});
   const [catalogField, setCatalogField] = useState(null);
   const [imported, setImported] = useState({});
   const [uploadReset, setUploadReset] = useState({});
-  const example = surfaceExamples[tool.id];
   const [inputError, setInputError] = useState('');
   const set = (name, value) => setValues(previous => ({ ...previous, [name]: value }));
   const fields = tool.fields.filter(field => {
@@ -291,14 +273,14 @@ function ToolForm({ tool, examples, material, submit }) {
     {inputError && <p className="error" role="alert">{inputError}</p>}
   </section>}
   <div hidden={Boolean(catalogField)}><form className="panel tool-form" onSubmit={run}>
-    {example && <p>Select a crystal from the materials catalog or upload a CIF or POSCAR. For an interface, choose each crystal independently.</p>}
-    {example && Object.values(example.inputs).filter(value => typeof value === 'string').every(value => examples.includes(value)) &&
-      <button type="button" className="secondary" onClick={() => {
+    {presets.length > 0 && <div className="workflow-tabs" role="group" aria-label="Masgent examples">
+      {presets.map(({ label, inputs }) => <button key={label} type="button" disabled={busy} onClick={() => {
         setUploads({});
         setUploadReset(previous => Object.fromEntries(tool.fields.map(field => [field.name, (previous[field.name] || 0) + 1])));
         setInputError('');
-        setValues(previous => ({ ...previous, ...example.inputs }));
-      }}>{example.label}</button>}
+        setValues({ ...initialValues(tool, examples), ...inputs });
+      }}>Load {label}</button>)}
+    </div>}
     <div className="fields">{fields.map(field => {
       const value = values[field.name];
       const options = field.kind === 'structure'
@@ -310,7 +292,7 @@ function ToolForm({ tool, examples, material, submit }) {
       } else if (options) {
         control = <select value={value} required={!uploads[field.name]} disabled={Boolean(uploads[field.name])} onChange={event => set(field.name, event.target.value)}>
           <option value="" disabled>Choose an option</option>
-          {options.map(option => <option key={option} value={option}>{(option === material || option === imported[field.name]) ? option.slice(option.indexOf(':') + 1) + ' · Imported crystal' : field.labels?.[option] ?? option}</option>)}
+          {options.map(option => <option key={option} value={option}>{(field.kind === 'structure' && !examples.includes(option)) ? option.slice(option.indexOf(':') + 1) + ' · Imported crystal' : field.labels?.[option] ?? option}</option>)}
         </select>;
       } else if (field.type === 'bool') {
         control = <input type="checkbox" checked={Boolean(value)} onChange={event => set(field.name, event.target.checked)} />;
@@ -324,8 +306,12 @@ function ToolForm({ tool, examples, material, submit }) {
       const accept = { structure: '.cif,.vasp,.poscar,.contcar,*', folder: '.zip', csv: '.csv' }[field.kind];
       return <div key={field.name} className="tool-field">
         {control && <label>{field.label}{control}</label>}
-        {example && field.kind === 'structure' && <button type="button" className="secondary"
+        {field.kind === 'structure' && <button type="button" className="secondary"
           onClick={() => { setInputError(''); setCatalogField(field); }}>Browse for {field.label.toLowerCase()}</button>}
+        {uploads[field.name] && <button type="button" className="secondary" onClick={() => {
+          setUploads(previous => ({ ...previous, [field.name]: undefined }));
+          setUploadReset(previous => ({ ...previous, [field.name]: (previous[field.name] || 0) + 1 }));
+        }}>Remove {uploads[field.name].name}</button>}
         {accept && <label>{field.kind === 'folder' ? field.label + ' (ZIP)' : 'Or upload ' + field.label.toLowerCase()}
           <input key={uploadReset[field.name] || 0} type="file" accept={accept} required={field.kind === 'folder'} onChange={event => {
             const file = event.target.files[0];

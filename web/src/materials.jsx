@@ -110,7 +110,12 @@ export function MaterialsExplorer({ api, onError, useMaterial }) {
           <strong>{entry.formula}</strong><span>{entry.name}</span>
         </button>)}
       </section>
-      {chosen && <CrystalPreview key={chosen.index} endpoint={'/structures/' + chosen.index} api={api} onError={onError} />}
+      {chosen && <div>
+        <button type="button" className="secondary use-material" onClick={() => useMaterial(chosen.name)}>
+          Use {chosen.name} as input
+        </button>
+        <CrystalPreview key={chosen.index} endpoint={'/structures/' + chosen.index} api={api} onError={onError} />
+      </div>}
     </div>}
   </>;
 }
@@ -167,7 +172,7 @@ function OnlineCatalog({ source, api, onError, query, selected, useMaterial }) {
         aria-pressed={item.material_id === chosen} onClick={() => setChosen(item.material_id)}>
         <strong>{item.formula_pretty}</strong><span>{item.material_id}</span>
       </button>)}
-      {chosen && <button className="secondary use-material" onClick={() => useMaterial(source + ':' + chosen)}>Use {chosen} as simulation input</button>}
+      {chosen && <button className="secondary use-material" onClick={() => useMaterial(source + ':' + chosen)}>Use {chosen} as input</button>}
       {response && <div className="viewer-toolbar">
         <button type="button" disabled={request.page === 0} onClick={() => search(request.page - 1)}>Previous</button>
         <button type="button" disabled={(typeof response.more === 'boolean' ? !response.more : (request.page + 1) * 25 >= response.total) || request.page >= 10000}

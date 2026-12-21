@@ -146,6 +146,8 @@ def create_app():
         return field.ui.options or field.spec.literal_options
 
     def field_bounds(tool, field):
+        if tool == "generate_interface_from_poscars" and field.name in {"min_area", "max_area"}:
+            return 0, 500
         if tool == MLP_TOOL and field.name in {"max_steps", "md_steps"}:
             return 1, MLP_STEP_LIMIT
         if tool == MLP_TOOL and field.name == "temperature":
@@ -223,6 +225,7 @@ def create_app():
         for tool, fields in fields_by_tool.items():
             ui, _ = get_tool(tool)
             tools.append(dict(id=tool, title=ui.title, group=PAGES[ui.page][0], description=ui.summary,
+                              presets={} if any(f.ui.kind == "folder" for f in fields) else ui.presets,
                               unavailable=unavailable_reason(tool), fields=[
                 dict(name=f.name, label=f.ui.label or f.name, kind=f.ui.kind, type=f.spec.base_type,
                      default=field_default(f), options=field_options(f), labels=f.ui.option_labels,
