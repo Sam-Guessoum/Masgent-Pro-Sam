@@ -34,8 +34,8 @@ from core.settings import get_secret, redact
 os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 
 PROVIDERS: dict[str, dict[str, Any]] = {
-    "Masgent AI (hosted, no key)": {"key": None, "model": "gpt-5-nano", "note": "Sends prompts to the Masgent team's server (masgent-ai.onrender.com). First reply can take ~1 minute (cold start)."},
-    "OpenAI · GPT-5 Nano": {"key": "OPENAI_API_KEY", "model": "gpt-5-nano"},
+    "Masgent AI (hosted, no key)": {"key": None, "model": "gpt-6-luna", "note": "Sends prompts to the Masgent team's server (masgent-ai.onrender.com). First reply can take ~1 minute (cold start)."},
+    "OpenAI · GPT-6 Luna": {"key": "OPENAI_API_KEY", "model": "gpt-6-luna"},
     "Anthropic · Claude Sonnet 4.5": {"key": "ANTHROPIC_API_KEY", "model": "claude-sonnet-4-5"},
     "Google · Gemini 2.5 Flash": {"key": "GOOGLE_API_KEY", "model": "gemini-2.5-flash"},
     "xAI · Grok 4.1 Fast": {"key": "GROK_API_KEY", "model": "grok-4-1-fast-non-reasoning"},
@@ -163,7 +163,11 @@ class ChatSession:
             from core.registry import discover_tools
 
             wrapped = [self._wrap(name, getattr(mtools, name)) for name in discover_tools()]
+            from importlib.util import find_spec
+            missing = [pkg for pkg in ("icet", "optuna", "torch") if find_spec(pkg) is None]
             prompt = load_system_prompts() + (
+                "\nServer packages missing: " + (", ".join(missing) or "none of icet, optuna, torch") +
+                ". If icet is missing, SQS cannot run. Direct users to its Example instead. Never claim a job ran without a tool result. "
                 "\n\nUI NOTE: The user approves plans with an Approve button in the interface; a tool may answer "
                 "'not approved yet' if you call it before approval. Paths starting with {SESSION} refer to the current session folder."
             )
