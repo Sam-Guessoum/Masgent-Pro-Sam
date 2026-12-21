@@ -3,6 +3,7 @@ WORKDIR /frontend
 COPY web/package*.json ./
 RUN npm ci
 COPY web/index.html ./
+COPY web/public ./public
 COPY web/vite.config.js ./
 COPY web/src ./src
 RUN npm run build
@@ -24,7 +25,9 @@ COPY streamlit_app/core ./streamlit_app/core
 COPY streamlit_app/assets/structures ./streamlit_app/assets/structures
 COPY streamlit_app/assets/neb ./streamlit_app/assets/neb
 COPY streamlit_app/assets/ml ./streamlit_app/assets/ml
-COPY web/server.py ./web/
+COPY Q_Infinite/AIMD ./Q_Infinite/AIMD
+COPY Q_Infinite/common ./Q_Infinite/common
+COPY web/server.py web/catalog_merge.py web/cluster.py web/cluster_queue.py ./web/
 COPY --from=frontend /frontend/dist ./web/dist
 USER masgent
 EXPOSE 8080

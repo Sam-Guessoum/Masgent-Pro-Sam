@@ -1,4 +1,4 @@
-"""DFT workflows: generate inputs and analyse outputs for 5 standard workflows."""
+"""DFT workflows: generate inputs and analyse outputs for 6 standard workflows."""
 import streamlit as st
 
 from ui.common import vasp_banner
@@ -13,6 +13,7 @@ WF = {
     "Elastic": ("generate_vasp_workflow_of_elastic_constants", "analyze_vasp_workflow_of_elastic_constants"),
     "AIMD": ("generate_vasp_workflow_of_aimd", "analyze_vasp_workflow_of_aimd"),
     "NEB": ("generate_vasp_workflow_of_neb", "analyze_vasp_workflow_of_neb"),
+    "DOS & band": ("generate_vasp_workflow_of_dos_band", "analyze_vasp_workflow_of_dos_band"),
 }
 focus = st.session_state.pop("focus_tool", None)
 for wf, (g, a) in WF.items():

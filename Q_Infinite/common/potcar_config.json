@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "default_root": "/path/to/PBE",
+  "default_scheme": "legacy",
+  "description": "Shared fallback only. POTCAR_ROOT/VASP_PP_ROOT or an explicit CLI root takes priority."
+}

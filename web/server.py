@@ -6,35 +6,38 @@ from importlib.util import find_spec
 import json
 import math
 import os
-import pwd
 import re
 import sys
 from zipfile import BadZipFile
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 from contextlib import ExitStack
+from functools import partial
 from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
-from time import monotonic
+from time import monotonic, time
 
 import requests
 
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory, session
 
 WEB = Path(__file__).resolve().parent
-sys.path.insert(0, str(WEB.parent / "streamlit_app"))
+sys.path[:0] = [str(WEB), str(WEB.parent / "streamlit_app")]
 
+from cluster import register_cluster
+from catalog_merge import CombinedSearch, Skipped, SourceError, make_record
 from core import examples, parsers
 from core.catalog import PAGES
 from core.registry import form_fields, get_tool, validate
 from core.runner import RunManager
 from core.storage import Storage
-from core.settings import get_secret, load_settings
+from core.settings import get_secret, load_settings, mask, set_secret
 from core.paths import UnsafePathError
 
 MLP_TOOL = "run_simulation_using_mlps"
 MLP_STEP_LIMIT = 2000
+AIMD_TOOL = "generate_vasp_workflow_of_aimd"
 MLP_PACKAGES = {"CHGNet": "chgnet", "SevenNet": "sevenn", "Orb-v3": "orb_models", "MatterSim": "mattersim"}
 TOOLS = (
     "convert_structure_format",
@@ -54,14 +57,29 @@ TOOLS = (
     "generate_vasp_workflow_of_elastic_constants",
     "generate_vasp_workflow_of_aimd",
     "generate_vasp_workflow_of_neb",
+    "generate_vasp_workflow_of_dos_band",
     "analyze_vasp_workflow_of_convergence_tests",
     "analyze_vasp_workflow_of_eos",
     "analyze_vasp_workflow_of_elastic_constants",
     "analyze_vasp_workflow_of_aimd",
     "analyze_vasp_workflow_of_neb",
+    "analyze_vasp_workflow_of_dos_band",
     "analyze_features_for_machine_learning",
     "reduce_dimensions_for_machine_learning",
+    "generate_vasp_inputs_hpc_slurm_script",
+    "generate_sqs_from_poscar",
+    "augment_data_for_machine_learning",
+    "design_model_for_machine_learning",
+    "train_model_for_machine_learning",
+    "retrain_model_for_machine_learning",
+    "model_prediction_for_AlMgSiSc",
+    "model_prediction_for_AlCoCrFeNi",
 )
+# Optional Python packages that individual tools need, keyed by the catalog's ``needs`` names.
+OPTIONAL_PACKAGES = {"torch": ("torch", "PyTorch"), "icet": ("icet", "icet"), "optuna": ("optuna", "Optuna")}
+EXAMPLE_FOLDER = "Masgent example outputs"
+ACTIVE_STATUSES = {"queued", "running"}
+RUN_ID = re.compile(r"[A-Za-z0-9_.-]{1,120}")
 
 
 def cluster_options():
@@ -112,12 +130,15 @@ def create_app():
     if upstream_auth:
         if not cluster_name or not os.geteuid() or "MASGENT_WEB_DATA" not in os.environ:
             raise RuntimeError("Upstream authentication requires a named cluster, non-root user and private data directory.")
+        import pwd  # Unix-only; institution-hosted mode runs on the cluster's Linux nodes.
         username = pwd.getpwuid(os.geteuid()).pw_name
         data_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         stat = data_root.stat()
         if stat.st_uid != os.geteuid() or stat.st_mode & 0o077:
             raise RuntimeError("The workspace data directory must be owned by the current user and private.")
     storage = Storage(data_root)
+    # Keys pasted in the UI live in <data folder>/.env, which persists with the runs and is writable in Docker.
+    os.environ.setdefault("MASGENT_UI_CONFIG_DIR", str(storage.root))
     manager = RunManager(storage, max_concurrent=1, warm_spares=0)
     examples_list = [name for name in examples.STRUCTURES if examples.structure_path(name)]
     model_options = [name for name, package in MLP_PACKAGES.items() if find_spec("torch") and find_spec(package)]
@@ -129,16 +150,30 @@ def create_app():
         if tool == MLP_TOOL and not model_options:
             return "No ML-potential engine is installed. Deploy the Masgent server with CPU PyTorch and CHGNet enabled."
         if tool == "generate_vasp_poscar" and not get_secret("MP_API_KEY"):
-            return "Add MP_API_KEY in the host environment to enable this tool."
+            return "Add your Materials Project API key to enable this tool."
+        missing = [label for need, (package, label) in OPTIONAL_PACKAGES.items()
+                   if need in ui.needs and not find_spec(package)]
+        if missing:
+            return f"Install {' and '.join(missing)} on the server to enable this tool."
         if "PSP" in ui.needs:
             psp_dir = load_settings().psp_dir or os.environ.get("PMG_VASP_PSP_DIR")
             if not psp_dir or not Path(psp_dir).is_dir():
                 return "This workflow requires a licensed VASP pseudopotential library configured on the host."
         return None
 
+    def page_locked(tool):
+        """AIMD stays open without local POTCARs: its page can also submit to the cluster, which has its own."""
+        return None if tool == AIMD_TOOL else unavailable_reason(tool)
+
     def field_options(field):
         if field.ui.kind == "csv":
             return [name for name in examples.ML_FILES if name.endswith(("compositions)", "properties)")) and examples.ml_path(name)]
+        if field.ui.kind == "file":
+            suffixes = tuple("." + ext for ext in (field.ui.extensions or []))
+            return [name for name in examples.ML_FILES
+                    if examples.ml_path(name) and examples.ml_path(name).name.endswith(suffixes)]
+        if field.ui.kind == "folder":
+            return [EXAMPLE_FOLDER] if field.ui.folder_kind and examples.analysis_example(field.ui.folder_kind) else None
         if field.name == "mlps_type":
             return model_options
         if field.name == "vasp_input_sets":
@@ -159,6 +194,8 @@ def create_app():
             return model_options[0]
         return field.default()
     attempt_lock = Lock()
+    key_lock = Lock()
+    key_attempts = []
     submit_lock = Lock()
     failures = []
 
@@ -186,10 +223,22 @@ def create_app():
         )
         return response
 
+    lifetime = app.config["PERMANENT_SESSION_LIFETIME"]
+
     @app.get("/api/session")
     def session_status():
-        return {"authenticated": authenticated(), "upstream_auth": upstream_auth,
-                "cluster_name": cluster_name, "clusters": clusters}
+        connection = {"upstream_auth": upstream_auth, "cluster_name": cluster_name, "clusters": clusters}
+        if not authenticated():
+            return {"authenticated": False, **connection}
+        if upstream_auth:
+            return {"authenticated": True, "signed_in_at": None, "expires_at": None,
+                    "access": "Institution sign-in (" + username + ")", "workspace": storage.root.name or "web",
+                    "version": masgent_version(), **connection}
+        signed_in = session.get("signed_in_at")
+        return {"authenticated": True, "signed_in_at": signed_in,
+                "expires_at": signed_in + int(lifetime.total_seconds()) if signed_in else None,
+                "access": "Shared workspace password", "workspace": storage.root.name or "web",
+                "version": masgent_version(), **connection}
 
     @app.post("/api/session")
     def sign_in():
@@ -210,34 +259,72 @@ def create_app():
         session.clear()
         session.permanent = True
         session["authenticated"] = True
+        session["signed_in_at"] = int(time())
         return {"authenticated": True}
 
     @app.post("/api/logout")
     def sign_out():
         if upstream_auth:
             abort(405)
+        close_cluster_connection()
         session.clear()
         return {"authenticated": False}
+
+    def preset_value(field, value):
+        """Translate catalog preset references into the values the web form offers."""
+        if isinstance(value, str):
+            prefix, _, name = value.partition(":")
+            if prefix in {"example", "example_ml"}:
+                return name
+            if prefix == "example_folder":
+                return EXAMPLE_FOLDER
+        return value
+
+    def tool_presets(tool, fields):
+        ui, _ = get_tool(tool)
+        names = {f.name: f for f in fields}
+        presets = []
+        for title, values in (ui.presets or {}).items():
+            converted = {key: preset_value(names[key], value) for key, value in values.items() if key in names}
+            if any((names[k].ui.kind == "structure" and v not in examples_list)
+                   or (names[k].ui.kind in {"folder", "csv", "file"} and v not in (field_options(names[k]) or []))
+                   or (k == "mlps_type" and v not in model_options) for k, v in converted.items()):
+                continue
+            presets.append({"name": title, "values": converted})
+        return presets
 
     @app.get("/api/catalog")
     def catalog():
         tools = []
         for tool, fields in fields_by_tool.items():
             ui, _ = get_tool(tool)
-            tools.append(dict(id=tool, title=ui.title, group=PAGES[ui.page][0], description=ui.summary,
-                              presets={} if any(f.ui.kind == "folder" for f in fields) else ui.presets,
-                              unavailable=unavailable_reason(tool), fields=[
+            tools.append(dict(id=tool, title=ui.title, group=PAGES[ui.page][0], page=ui.page, section=ui.section,
+                              description=ui.summary, help=ui.help, runtime=ui.runtime, cli=ui.cli,
+                              keywords=ui.keywords, presets=tool_presets(tool, fields),
+                              unavailable=page_locked(tool), local_unavailable=unavailable_reason(tool), fields=[
                 dict(name=f.name, label=f.ui.label or f.name, kind=f.ui.kind, type=f.spec.base_type,
                      default=field_default(f), options=field_options(f), labels=f.ui.option_labels,
+                     help=f.ui.help, placeholder=f.ui.placeholder, step=f.ui.step,
+                     structure_field=f.ui.structure_field,
                      min=field_bounds(tool, f)[0], max=field_bounds(tool, f)[1], required=f.spec.required)
                 for f in fields
             ]))
         return {"tools": tools, "examples": examples_list}
 
+    run_columns = ("run_id", "tool", "tool_title", "status", "created", "started", "ended",
+                   "duration_s", "label", "starred", "origin")
+
     @app.get("/api/runs")
     def list_runs():
-        rows, _ = storage.query_runs()
-        return jsonify([{key: row[key] for key in ("run_id", "tool_title", "status", "created")} for row in rows])
+        search = request.args.get("search", "").strip()[:80]
+        status = request.args.get("status", "")
+        statuses = [s for s in status.split(",") if s in {"queued", "running", "succeeded", "failed", "cancelled"}]
+        starred = True if request.args.get("starred") == "1" else None
+        trashed = request.args.get("trashed") == "1"
+        limit = min(max(request.args.get("limit", default=200, type=int), 1), 500)
+        rows, total = storage.query_runs(search=search, statuses=statuses or None, starred=starred,
+                                         trashed=trashed, limit=limit)
+        return jsonify({"items": [{key: row.get(key) for key in run_columns} for row in rows], "total": total})
 
     @app.post("/api/runs")
     def submit():
@@ -273,7 +360,8 @@ def create_app():
                     except (ValueError, TypeError, OSError, BadZipFile, UnsafePathError):
                         return {"error": f"Could not read the file supplied for {spec.ui.label or name}."}, 422
                     continue
-                if not isinstance(value, str):
+                spec = next(field for field in fields_by_tool[tool] if field.name == name) if name != "input_format" else None
+                if not isinstance(value, str) or spec is None or spec.ui.kind != "structure":
                     continue
                 provider, _, entry = value.partition(":")
                 if provider != "mp" and provider not in PUBLIC_CATALOGS:
@@ -296,31 +384,163 @@ def create_app():
                 if errors:
                     return {"error": " ".join(errors)}, 400
                 run_id = manager.submit(tool, params, device=device, origin="web")
+        # Keep the form values (never file contents) so the run can be repeated from the library.
+        form = {key: value for key, value in raw.items()
+                if key in {f.name for f in fields_by_tool[tool]} and not isinstance(value, dict)}
+        label = body.get("label") if isinstance(body.get("label"), str) else ""
+        try:
+            storage.update_meta(run_id, web_params=form, label=label.strip()[:120])
+        except (KeyError, OSError):
+            pass
         return {"run_id": run_id}, 201
+
+    def find_run(run_id):
+        if not RUN_ID.fullmatch(run_id):
+            abort(404)
+        try:
+            run = storage.get_run(run_id)
+        except (UnsafePathError, ValueError):
+            abort(404)
+        if run is None:
+            abort(404)
+        return run
 
     @app.get("/api/runs/<run_id>")
     def run_detail(run_id):
-        run = storage.get_run(run_id)
-        if run is None:
-            abort(404)
+        run = find_run(run_id)
         result = run.result() or {}
-        return {"run_id": run.run_id, "title": run.meta["tool_title"], "status": run.status,
-                "message": result.get("message"),
+        meta = run.meta
+        message = result.get("message") or meta.get("error")
+        if isinstance(message, str):
+            message = clean_paths(message)
+        return {"run_id": run.run_id, "tool": meta.get("tool"), "title": meta["tool_title"], "status": run.status,
+                "message": message, "error": meta.get("error"),
+                "created": meta.get("created"), "started": meta.get("started"), "ended": meta.get("ended"),
+                "duration_s": meta.get("duration_s"), "label": meta.get("label") or "",
+                "notes": meta.get("notes") or "", "starred": bool(meta.get("starred")),
+                "trashed": run.path.parent.name == ".trash", "params": meta.get("web_params"),
+                "queue_position": manager.queue_position(run.run_id),
                 "metrics": {key: value for key, value in result.items()
-                            if type(value) in (float, int) and math.isfinite(value)},
-                "files": [p.relative_to(run.files_dir).as_posix()
-                                                           for p in run.output_files()]}
+                            if type(value) in (float, int) and math.isfinite(value) and not key.startswith("_")},
+                "files": [p.relative_to(run.files_dir).as_posix() for p in run.output_files()]}
+
+    @app.get("/api/runs/<run_id>/log")
+    def run_log(run_id):
+        text = find_run(run_id).log_text(max_bytes=60_000)
+        return {"log": clean_paths(text)}
 
     @app.post("/api/runs/<run_id>/cancel")
     def cancel(run_id):
+        find_run(run_id)
         if not manager.cancel(run_id):
             abort(409)
         return {"cancelled": True}
 
+    @app.post("/api/runs/<run_id>/meta")
+    def update_run(run_id):
+        run = find_run(run_id)
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            abort(400)
+        fields = {}
+        if isinstance(body.get("starred"), bool):
+            fields["starred"] = body["starred"]
+        for key, limit in (("label", 120), ("notes", 4000)):
+            if isinstance(body.get(key), str):
+                fields[key] = body[key].strip()[:limit]
+        if not fields:
+            abort(400)
+        storage.update_meta(run.run_id, **fields)
+        return {"updated": True}
+
+    @app.post("/api/runs/<run_id>/trash")
+    def trash(run_id):
+        run = find_run(run_id)
+        if run.status in ACTIVE_STATUSES:
+            return {"error": "Cancel the run before deleting it."}, 409
+        storage.trash_run(run.run_id)
+        return {"trashed": True}
+
+    @app.post("/api/runs/<run_id>/restore")
+    def restore(run_id):
+        storage.restore_run(find_run(run_id).run_id)
+        return {"restored": True}
+
+    @app.post("/api/trash/empty")
+    def empty_trash():
+        return {"deleted": storage.purge_trash()}
+
+    @app.get("/api/runs/<run_id>/archive")
+    def archive(run_id):
+        run = find_run(run_id)
+        if run.status in ACTIVE_STATUSES:
+            return {"error": "The run is still in progress."}, 409
+        path, _ = storage.export_run_zip(run.run_id)
+        return send_file(path, as_attachment=True, download_name=f"{run.run_id}.zip", mimetype="application/zip")
+
+    @app.get("/api/system")
+    def system():
+        from core.runner import package_versions
+
+        psp_dir = load_settings().psp_dir or os.environ.get("PMG_VASP_PSP_DIR")
+        try:
+            usage = storage.usage_bytes()
+        except OSError:
+            usage = None
+        counts = {}
+        for row in storage.query_runs(limit=500)[0]:
+            counts[row["status"]] = counts.get(row["status"], 0) + 1
+        return {
+            "engines": model_options,
+            "packages": {label: bool(find_spec(package)) for package, label in OPTIONAL_PACKAGES.values()},
+            "materials_project": bool(get_secret("MP_API_KEY")),
+            "materials_project_key": key_state(),
+            "pseudopotentials": bool(psp_dir and Path(psp_dir).is_dir()),
+            "assistant": find_spec("pydantic_ai") is not None,
+            "versions": package_versions(),
+            "python": sys.version.split()[0],
+            "storage_bytes": usage,
+            "active_runs": len(manager.active_ids()),
+            "run_counts": counts,
+            "tools_total": len(fields_by_tool),
+            "tools_available": sum(1 for tool in fields_by_tool if not page_locked(tool)),
+        }
+
+    register_assistant(app, manager, storage)
+
+    def load_structure(value):
+        """Read a structure chosen or uploaded on the AIMD page as ``(structure, error response)``."""
+        from pymatgen.io.vasp import Poscar
+
+        field = next(f for f in fields_by_tool[AIMD_TOOL] if f.ui.kind == "structure")
+        try:
+            value = validated_value(field, value, examples_list, None, (None, None))
+        except ValueError:
+            return None, ({"error": "Choose or upload a structure."}, 400)
+        if isinstance(value, dict):
+            with TemporaryDirectory(dir=storage.root / "uploads") as folder:
+                try:
+                    path = stage_upload(value, "structure", Path(folder))
+                    structure = Poscar.from_file(path, check_for_potcar=False).structure
+                except (ValueError, TypeError, OSError, IndexError):
+                    return None, ({"error": "Could not read this structure. Use an ordered POSCAR or CIF with at most 128 sites."}, 422)
+        elif value.startswith("example:"):
+            path = examples.structure_path(value.removeprefix("example:"))
+            structure = Poscar.from_file(path, check_for_potcar=False).structure
+        else:
+            provider, _, entry = value.partition(":")
+            structure, error = mp_structure(entry) if provider == "mp" else public_structure(provider, entry)
+            if error:
+                return None, error
+            if not structure.is_ordered or len(structure) > 128:
+                return None, ({"error": "AIMD needs an ordered crystal with at most 128 sites."}, 422)
+        structure.remove_oxidation_states()
+        return structure, None
+
+    close_cluster_connection = register_cluster(app, storage, load_structure)
+
     def result_path(run_id, name):
-        run = storage.get_run(run_id)
-        if run is None:
-            abort(404)
+        run = find_run(run_id)
         for path in run.output_files():
             if not path.is_symlink() and path.relative_to(run.files_dir).as_posix() == name:
                 if path.resolve().is_relative_to(run.files_dir.resolve()):
@@ -351,9 +571,45 @@ def create_app():
         except (ValueError, OSError, csv.Error):
             return {"error": "Could not read the calculation data."}, 422
 
+    def search_bundled(query, symbols, cursor):
+        from pymatgen.io.vasp import Poscar
+
+        composition = query_composition(query)
+        records = []
+        for index, name in enumerate(examples_list):
+            structure = Poscar.from_file(examples.structure_path(name), check_for_potcar=False).structure
+            formula = structure.composition.reduced_formula
+            if composition is not None and formula != composition.reduced_formula:
+                continue
+            if composition is None and query.lower() not in name.lower():
+                continue
+            if set(symbols) <= {element.symbol for element in structure.composition.elements}:
+                records.append(make_record("bundled", name, formula, structure, index=index))
+        return records, ""
+
+    combined = CombinedSearch({"bundled": search_bundled, "mp": closest_first(search_mp), **{
+        provider: closest_first(partial(search_optimade, provider)) for provider in PUBLIC_CATALOGS}})
+
+    @app.get("/api/catalogs/all/search")
+    def combined_search():
+        from pymatgen.core import Element
+
+        query = request.args.get("query", "").strip()
+        symbols = request.args.get("elements", "").split(",") if request.args.get("elements") else []
+        pages = request.args.get("pages", default=1, type=int)
+        if (not 1 <= pages <= CombinedSearch.MAX_PAGES or len(symbols) > 18
+                or any(not Element.is_valid_symbol(symbol) for symbol in symbols)
+                or (query and not COMBINED_QUERY.fullmatch(query))):
+            abort(400)
+        if not query and not symbols:
+            return {"error": "Enter a formula, record ID, or select an element."}, 400
+        if Element.is_valid_symbol(query):
+            symbols, query = [*{*symbols, query}], ""
+        return combined.poll(query, symbols, pages, request.args.get("retry") == "1")
+
     @app.get("/api/catalogs/<provider>/search")
     def public_search(provider):
-        from pymatgen.core import Composition, Element
+        from pymatgen.core import Element
 
         if provider not in PUBLIC_CATALOGS:
             abort(404)
@@ -365,27 +621,10 @@ def create_app():
                 or any(not Element.is_valid_symbol(symbol) for symbol in symbols)
                 or (query and not PUBLIC_ID.fullmatch(query)) or (cursor and not PUBLIC_ID.fullmatch(cursor))):
             abort(400)
-        filters = []
-        if query:
-            if ":" not in query and "-" not in query and not query.isdigit():
-                try:
-                    comp = Composition(query, strict=True).reduced_composition
-                    aflow = provider == "aflow"
-                    formula = "".join(symbol + (f"{amount:g}" if aflow or amount != 1 else "")
-                                      for symbol, amount in sorted(comp.get_el_amt_dict().items()))
-                    property_name = "chemical_formula_descriptive" if aflow else "chemical_formula_reduced"
-                    filters.append(f'{property_name}="{formula}"')
-                except (ValueError, TypeError):
-                    filters.append(f'id="{query}"')
-            else:
-                filters.append(f'id="{query}"')
-        if symbols:
-            filters.append("elements HAS ALL " + ",".join(f'"{symbol}"' for symbol in symbols))
-        if not filters:
+        expression = optimade_filter(provider, query, symbols)
+        if not expression:
             return {"error": "Enter a formula, record ID, or select an element."}, 400
-        if provider == "nomad":
-            filters.append("nperiodic_dimensions=3")
-        data, error = optimade_query(provider, " AND ".join(filters), 25, page * 25, cursor)
+        data, error = optimade_query(provider, expression, 25, page * 25, cursor)
         if error:
             return error
         items = [{"material_id": doc["id"], "formula_pretty": doc["attributes"].get("chemical_formula_reduced") or doc["id"]}
@@ -395,7 +634,10 @@ def create_app():
         if isinstance(next_link, dict):
             next_link = next_link.get("href")
         paging = parse_qs(urlsplit(next_link).query) if isinstance(next_link, str) else {}
-        return {"items": items, "more": bool(next_link or meta.get("more_data_available")),
+        more = meta.get("more_data_available")
+        if provider != "aflow":  # AFLOW supplies a next link even after its last page
+            more = next_link or more
+        return {"items": items, "more": bool(more),
                 "cursor": paging.get("page_after", [""])[0]}
 
     @app.get("/api/catalogs/<provider>/structure")
@@ -405,9 +647,50 @@ def create_app():
         structure, error = public_structure(provider, request.args.get("id", ""))
         return error or geometry_payload(structure)
 
+    def key_state():
+        from core.settings import read_env_file
+
+        key = get_secret("MP_API_KEY")
+        saved = bool(read_env_file().get("MP_API_KEY"))
+        return {"configured": bool(key), "masked": mask(key) if key else None,
+                "source": ("saved" if saved else "environment") if key else None}
+
     @app.get("/api/materials-project/status")
     def materials_project_status():
-        return {"configured": bool(get_secret("MP_API_KEY"))}
+        return key_state()
+
+    @app.post("/api/materials-project/key")
+    def materials_project_set_key():
+        body = request.get_json(silent=True)
+        key = body.get("key") if isinstance(body, dict) else None
+        if not isinstance(key, str):
+            abort(400)
+        key = key.strip()
+        if not MP_KEY.fullmatch(key):
+            return {"error": "That does not look like a Materials Project API key. Copy it from materialsproject.org/api."}, 400
+        with key_lock:
+            now = monotonic()
+            key_attempts[:] = [when for when in key_attempts if now - when < 60]
+            if len(key_attempts) >= 6:
+                return {"error": "Too many attempts. Try again in a minute."}, 429
+            key_attempts.append(now)
+        try:
+            response = requests.get("https://api.materialsproject.org/materials/summary/",
+                                    params={"_limit": 1, "_fields": "material_id"}, headers={"X-API-KEY": key},
+                                    timeout=(4, 12), allow_redirects=False)
+        except requests.RequestException:
+            return {"error": "Could not reach Materials Project to check the key. Try again shortly."}, 502
+        if response.status_code in (401, 403):
+            return {"error": "Materials Project rejected this key. Check it and try again."}, 400
+        if response.status_code != 200:
+            return {"error": "Materials Project could not verify the key right now. Try again shortly."}, 502
+        set_secret("MP_API_KEY", key)
+        return key_state()
+
+    @app.post("/api/materials-project/key/remove")
+    def materials_project_remove_key():
+        set_secret("MP_API_KEY", None)
+        return key_state()
 
     @app.get("/api/materials-project/search")
     def materials_project_search():
@@ -469,6 +752,10 @@ def create_app():
     def homepage():
         return send_from_directory(WEB / "dist", "index.html")
 
+    @app.get("/favicon.svg")
+    def favicon():
+        return send_from_directory(WEB / "dist", "favicon.svg", mimetype="image/svg+xml")
+
     @app.get("/assets/<path:name>")
     def asset(name):
         return send_from_directory(WEB / "dist" / "assets", name)
@@ -476,13 +763,186 @@ def create_app():
     return app
 
 
+ABSOLUTE_RUN_PATH = re.compile(r"""(?:[A-Za-z]:)?[^\s"']*?[\\/]files[\\/]""")
+
+
+def clean_paths(text):
+    """Hide server directories so messages show only paths relative to the run's output folder."""
+    return ABSOLUTE_RUN_PATH.sub("", text.replace("{RUN}/files/", "").replace("{RUN}/", ""))
+
+
+def register_assistant(app, manager, storage):
+    """Chat endpoints around ``core.agent.ChatSession``; every tool call becomes a normal run."""
+    sessions = {}
+    lock = Lock()
+
+    def provider_table():
+        from core.agent import PROVIDERS
+
+        return PROVIDERS
+
+    def configured(spec):
+        return not spec["key"] or bool(get_secret(spec["key"]))
+
+    def chat_or_404(chat_id):
+        with lock:
+            chat = sessions.get(chat_id)
+        if chat is None:
+            abort(404)
+        return chat
+
+    def serialize(chat):
+        with chat._lock:
+            turns = [{"role": turn.role, "text": turn.text, "error": turn.error, "plan": turn.plan, "ts": turn.ts,
+                      "tools": [{"run_id": run.get("run_id"), "tool": run.get("tool"), "status": run.get("status")}
+                                for run in turn.tool_runs]} for turn in chat.turns]
+        return {"id": chat.id, "provider": chat.provider, "busy": chat.busy, "approved": chat.approved, "turns": turns}
+
+    @app.get("/api/assistant/providers")
+    def assistant_providers():
+        if find_spec("pydantic_ai") is None:
+            return {"available": False, "providers": []}
+        return {"available": True, "providers": [
+            {"name": name, "configured": configured(spec), "key": spec["key"], "note": spec.get("note")}
+            for name, spec in provider_table().items()]}
+
+    @app.post("/api/assistant/sessions")
+    def assistant_start():
+        if find_spec("pydantic_ai") is None:
+            return {"error": "Install pydantic-ai on the server to enable the assistant."}, 503
+        from core.agent import ChatSession
+
+        body = request.get_json(silent=True) or {}
+        provider = body.get("provider") if isinstance(body, dict) else None
+        table = provider_table()
+        if provider not in table:
+            abort(400)
+        if not configured(table[provider]):
+            return {"error": f"Set {table[provider]['key']} on the server to use {provider}."}, 503
+        chat = ChatSession(manager, storage, "default", provider)
+        with lock:
+            idle = [key for key, value in sessions.items() if not value.busy]
+            while len(sessions) >= 20 and idle:
+                sessions.pop(idle.pop(0))
+            if len(sessions) >= 20:
+                return {"error": "Too many active conversations. Try again shortly."}, 429
+            sessions[chat.id] = chat
+        return serialize(chat), 201
+
+    @app.get("/api/assistant/sessions/<chat_id>")
+    def assistant_state(chat_id):
+        return serialize(chat_or_404(chat_id))
+
+    @app.post("/api/assistant/sessions/<chat_id>/messages")
+    def assistant_send(chat_id):
+        chat = chat_or_404(chat_id)
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or not isinstance(body.get("text"), str):
+            abort(400)
+        text = body["text"].strip()[:8000]
+        if not text:
+            return {"error": "Write a message first."}, 400
+        try:
+            chat.submit(text, approve=body.get("approve") is True)
+        except RuntimeError as error:
+            return {"error": str(error)}, 409
+        return serialize(chat), 202
+
+    @app.post("/api/assistant/sessions/<chat_id>/cancel")
+    def assistant_cancel(chat_id):
+        chat_or_404(chat_id).cancel()
+        return {"cancelled": True}
+
+    # ---- AI provider keys, entered in the browser and stored in the workspace .env like MP_API_KEY ----
+    key_attempts = []
+    key_lock = Lock()
+
+    def key_entries():
+        from core.settings import read_env_file
+
+        saved_env = read_env_file()
+        out, seen = [], set()
+        for name, spec in provider_table().items():
+            env = spec["key"]
+            if not env or env in seen or env not in AI_KEY_CHECKS:
+                continue
+            seen.add(env)
+            value = get_secret(env)
+            out.append({"key": env, "provider": name.split(" · ")[0], "models": [n for n, s in provider_table().items() if s["key"] == env],
+                        "configured": bool(value), "masked": mask(value) if value else None,
+                        "source": ("saved" if saved_env.get(env) else "environment") if value else None,
+                        "url": AI_KEY_CHECKS[env]["url"]})
+        return {"keys": out}
+
+    def known_key(body):
+        name = body.get("key_name") if isinstance(body, dict) else None
+        if name not in {spec["key"] for spec in provider_table().values()} or name not in AI_KEY_CHECKS:
+            abort(400)
+        return name
+
+    @app.get("/api/assistant/keys")
+    def assistant_keys():
+        return key_entries()
+
+    @app.post("/api/assistant/keys")
+    def assistant_set_key():
+        body = request.get_json(silent=True)
+        name = known_key(body)
+        value = body.get("value")
+        if not isinstance(value, str) or not AI_KEY_FORMAT.fullmatch(value.strip()):
+            return {"error": "That does not look like an API key. Copy the whole key from your provider's dashboard."}, 400
+        value = value.strip()
+        with key_lock:
+            now = monotonic()
+            key_attempts[:] = [when for when in key_attempts if now - when < 60]
+            if len(key_attempts) >= 8:
+                return {"error": "Too many attempts. Try again in a minute."}, 429
+            key_attempts.append(now)
+        check = AI_KEY_CHECKS[name]
+        try:
+            response = requests.get(check["verify"], headers=check["headers"](value), timeout=(4, 12), allow_redirects=False)
+        except requests.RequestException:
+            return {"error": "Could not reach the provider to check the key. Try again shortly."}, 502
+        # Google reports an invalid key as 400 API_KEY_INVALID; the others use 401/403.
+        if response.status_code in (401, 403) or (response.status_code == 400 and name == "GOOGLE_API_KEY"):
+            return {"error": "The provider rejected this key. Check that it was copied in full and is still active."}, 400
+        set_secret(name, value)
+        result = key_entries()
+        # A valid key can still be rate-limited or out of credit; it is saved, but say it was not confirmed.
+        result["verified"] = response.status_code == 200
+        return result
+
+    @app.post("/api/assistant/keys/remove")
+    def assistant_remove_key():
+        set_secret(known_key(request.get_json(silent=True)), None)
+        return key_entries()
+
+
 def validated_value(field, value, example_names, options, bounds):
     kind = field.ui.kind
     if kind in {"structure", "folder", "csv"} and isinstance(value, dict):
         if isinstance(value.get("upload"), str) and isinstance(value.get("filename"), str):
             return value
-    if kind == "csv" and isinstance(value, str) and value in options:
+    if kind in {"csv", "file"} and isinstance(value, str) and options and value in options:
         return "example_ml:" + value
+    if kind == "folder" and value == EXAMPLE_FOLDER and options and field.ui.folder_kind:
+        return "example_folder:" + field.ui.folder_kind
+    if kind == "sqs" and isinstance(value, dict) and 1 <= len(value) <= 12:
+        for site, mix in value.items():
+            if not (isinstance(site, str) and re.fullmatch(r"[A-Z][a-z]?", site) and isinstance(mix, dict)
+                    and 1 <= len(mix) <= 8):
+                raise ValueError(field.name)
+            if not all(isinstance(el, str) and re.fullmatch(r"[A-Z][a-z]?", el) and type(x) in (int, float)
+                       and math.isfinite(x) and 0 <= x <= 1 for el, x in mix.items()):
+                raise ValueError(field.name)
+            if abs(sum(mix.values()) - 1) > 1e-6:
+                raise ValueError(field.name)
+        return {site: {el: float(x) for el, x in mix.items()} for site, mix in value.items()}
+    if kind == "textarea" and isinstance(value, str) and 0 < len(value) <= 4000 and "\x00" not in value:
+        return value
+    if (kind is None and field.spec.base_type == "str" and not options and isinstance(value, str)
+            and re.fullmatch(r"[\w .:/@+=,()\-]{1,200}", value)):
+        return value
     if field.name == "formula" and isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9.()\-]{1,80}", value):
         return value
     if kind == "list_int" and isinstance(value, list) and 1 <= len(value) <= 24:
@@ -507,13 +967,17 @@ def validated_value(field, value, example_names, options, bounds):
         return value
     if field.spec.base_type == "bool" and type(value) is bool:
         return value
+    if field.name == "cutoffs" and isinstance(value, list) and 1 <= len(value) <= 4:
+        if all(type(n) in (float, int) and math.isfinite(n) and 1 <= n <= 20 for n in value):
+            return [float(n) for n in value]
+        raise ValueError(field.name)
     if kind == "list_float" and isinstance(value, list) and 4 <= len(value) <= 15:
         if all(type(n) in (float, int) and .7 <= n <= 1.3 for n in value) and len({f"{n:.3f}" for n in value}) == len(value):
             return value
     if type(value) in (float, int) and field.spec.base_type in {"int", "float", "number"}:
         low, high = bounds
         low = 0 if low is None else low
-        high = 100 if high is None else high
+        high = 1_000_000 if high is None else high
         if math.isfinite(value) and low <= value <= high and (field.spec.base_type != "int" or type(value) is int):
             return value
     raise ValueError(field.name)
@@ -549,16 +1013,17 @@ def geometry_payload(structure):
 
 
 MP_ID = re.compile(r"(?:mp|mvc)-[A-Za-z0-9]{1,32}")
+MP_KEY = re.compile(r"[A-Za-z0-9_\-]{16,64}")
 
 
-def mp_summary(params):
+def mp_summary(params, timeout=16):
     key = get_secret("MP_API_KEY")
     if not key:
         return None, ({"error": "Set MP_API_KEY on the server to enable Materials Project search."}, 503)
     try:
         response = requests.get("https://api.materialsproject.org/materials/summary/",
                                 params=params, headers={"X-API-KEY": key},
-                                timeout=(4, 16), allow_redirects=False)
+                                timeout=(4, timeout), allow_redirects=False)
         if response.status_code in (401, 403):
             return None, ({"error": "Materials Project rejected the server API key."}, 502)
         if response.status_code == 429:
@@ -678,6 +1143,34 @@ def numeric_cell(cell):
     return cell[:160]
 
 
+def masgent_version():
+    try:
+        from importlib.metadata import version
+
+        return version("masgent")
+    except Exception:  # noqa: BLE001 - not installed as a package; read the source tree instead
+        match = re.search(r'^version\s*=\s*"([^"]+)"', (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text(encoding="utf-8"), re.M)
+        return match.group(1) if match else None
+
+
+AI_KEY_FORMAT = re.compile(r"[A-Za-z0-9_\-.:]{16,256}")
+_bearer = lambda key: {"Authorization": "Bearer " + key}  # noqa: E731
+# One cheap, read-only "list models" request per provider confirms a key before it is saved.
+AI_KEY_CHECKS = {
+    "OPENAI_API_KEY": {"verify": "https://api.openai.com/v1/models", "headers": _bearer,
+                       "url": "https://platform.openai.com/api-keys"},
+    "ANTHROPIC_API_KEY": {"verify": "https://api.anthropic.com/v1/models",
+                          "headers": lambda key: {"x-api-key": key, "anthropic-version": "2023-06-01"},
+                          "url": "https://console.anthropic.com/settings/keys"},
+    "GOOGLE_API_KEY": {"verify": "https://generativelanguage.googleapis.com/v1beta/models",
+                       "headers": lambda key: {"x-goog-api-key": key}, "url": "https://aistudio.google.com/apikey"},
+    "GROK_API_KEY": {"verify": "https://api.x.ai/v1/models", "headers": _bearer, "url": "https://console.x.ai/"},
+    "DEEPSEEK_API_KEY": {"verify": "https://api.deepseek.com/models", "headers": _bearer,
+                         "url": "https://platform.deepseek.com/api_keys"},
+    "DASHSCOPE_API_KEY": {"verify": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models", "headers": _bearer,
+                          "url": "https://modelstudio.console.alibabacloud.com/"},
+}
+
 PUBLIC_CATALOGS = {
     "oqmd": "https://oqmd.org/optimade/v1",
     "aflow": "https://aflow.org/API/optimade/v1",
@@ -687,17 +1180,163 @@ PUBLIC_CATALOGS = {
 PUBLIC_ID = re.compile(r"[A-Za-z0-9_.:+-]{1,180}")
 
 
-def optimade_query(provider, filter_expression, limit, offset=0, cursor=""):
-    params = {"filter": filter_expression, "page_limit": limit}
+COMBINED_QUERY = re.compile(r"[A-Za-z0-9_.:+() -]{1,180}")
+COMBINED_PAGE = 100
+GEOMETRY_FIELDS = "chemical_formula_reduced,lattice_vectors,cartesian_site_positions,species_at_sites,species"
+
+
+def query_composition(query):
+    """Return the composition a search names, or None when it is a record ID or a name."""
+    from pymatgen.core import Composition
+
+    if not query or ":" in query or "-" in query or query.isdigit():
+        return None
+    try:
+        return Composition(query, strict=True).reduced_composition
+    except (ValueError, TypeError):
+        return None
+
+
+def optimade_filter(provider, query, symbols, tier=None):
+    filters = []
+    composition = query_composition(query)
+    if composition is not None:
+        aflow = provider == "aflow"
+        formula = "".join(symbol + (f"{amount:g}" if aflow or amount != 1 else "")
+                          for symbol, amount in sorted(composition.get_el_amt_dict().items()))
+        property_name = "chemical_formula_descriptive" if aflow else "chemical_formula_reduced"
+        filters.append(f'{property_name}="{formula}"')
+    elif query:
+        filters.append(f'id="{query}"')
+    if symbols:
+        filters.append("elements HAS ALL " + ",".join(f'"{symbol}"' for symbol in symbols))
+    if tier is not None:
+        filters.append(f"nelements>={tier}" if tier == LAST_TIER else f"nelements={tier}")
+    if filters and provider == "nomad":
+        filters.append("nperiodic_dimensions=3")
+    return " AND ".join(filters)
+
+
+def id_source(query):
+    """Guess which catalog a record ID belongs to, so other catalogs are not asked for it."""
+    if MP_ID.fullmatch(query):
+        return "mp"
+    if query.startswith("aflow:"):
+        return "aflow"
+    if re.fullmatch(r"agm\d+", query):
+        return "alexandria"
+    if query.isdigit():
+        return "oqmd"
+    return "nomad"
+
+
+# Element searches fetch pure elements first, then two-element compounds and so on,
+# reading up to TIER_PAGES pages of each; LAST_TIER holds everything larger. One batch
+# moves on through the tiers until it holds a page of records or has made MAX_CALLS requests.
+TIER_PAGES = 2
+LAST_TIER = 6
+MAX_CALLS = 4
+
+
+def closest_first(search_page):
+    """Wrap ``search_page(query, symbols, paging, tier)``, which returns (records, next paging or None)."""
+    def search(query, symbols, cursor):
+        state = dict(parse_qsl(cursor))
+        if query:
+            records, paging = search_page(query, symbols, state, None)
+            return records, urlencode(paging or {})
+        tier = int(state.pop("tier", max(1, len(symbols))))
+        tier_pages = int(state.pop("tier_pages", 0))
+        found = []
+        for _ in range(MAX_CALLS):
+            records, paging = search_page(query, symbols, state, tier)
+            found += records
+            tier_pages += 1
+            if paging and tier_pages < TIER_PAGES:
+                state = paging
+            elif tier >= LAST_TIER:
+                return found, ""
+            else:
+                tier, tier_pages, state = tier + 1, 0, {}
+            if len(found) >= COMBINED_PAGE:
+                break
+        return found, urlencode({"tier": tier, "tier_pages": tier_pages, **state})
+    return search
+
+
+def search_mp(query, symbols, paging, tier):
+    from pymatgen.core import Structure
+
+    if not get_secret("MP_API_KEY"):
+        raise Skipped("No API key is configured on the server.")
+    composition = query_composition(query)
+    if query and composition is None and id_source(query) != "mp":
+        raise Skipped("Not searched: this is not a Materials Project ID.")
+    skip = int(paging.get("skip", 0))
+    params = {"_fields": "material_id,formula_pretty,structure", "_limit": COMBINED_PAGE, "_skip": skip,
+              "_sort_fields": "material_id"}
+    if composition is not None:
+        params["formula"] = composition.reduced_formula
+    elif query:
+        params["material_ids"] = query
+    if symbols:
+        params["elements"] = ",".join(symbols)
+    if tier is not None:
+        params["nelements_min"] = tier
+        if tier < LAST_TIER:
+            params["nelements_max"] = tier
+    data, error = mp_summary(params, timeout=60)
+    if error:
+        raise SourceError(error[0]["error"])
+    records = []
+    for doc in data["data"]:
+        try:
+            structure = Structure.from_dict(doc["structure"])
+        except (KeyError, ValueError, TypeError, IndexError):
+            structure = None
+        records.append(make_record("mp", doc["material_id"], doc.get("formula_pretty"), structure))
+    end = skip + len(records)
+    total = (data.get("meta") or {}).get("total_doc", end)
+    return records, {"skip": end} if records and end < total else None
+
+
+def search_optimade(provider, query, symbols, paging, tier):
+    if query and query_composition(query) is None and (id_source(query) != provider or not PUBLIC_ID.fullmatch(query)):
+        raise Skipped("Not searched: this is not a record ID from this catalog.")
+    # OQMD routinely takes 40 seconds to answer.
+    data, error = optimade_query(provider, optimade_filter(provider, query, symbols, tier), COMBINED_PAGE,
+                                 fields=GEOMETRY_FIELDS, paging=paging, timeout=90)
+    if error:
+        raise SourceError("This catalog did not answer the search.")
+    records = []
+    for doc in data["data"]:
+        structure, _ = structure_from_record(provider, doc)
+        formula = (doc.get("attributes") or {}).get("chemical_formula_reduced")
+        records.append(make_record(provider, str(doc["id"]), formula, structure))
+    next_link = (data.get("links") or {}).get("next")
+    if isinstance(next_link, dict):
+        next_link = next_link.get("href")
+    # AFLOW supplies a next link even after its last page.
+    if isinstance(next_link, str) and records and (data.get("meta") or {}).get("more_data_available") is not False:
+        return records, {key: value for key, value in parse_qsl(urlsplit(next_link).query)
+                         if key in {"page_offset", "page_number", "page_after", "page_cursor", "page_above"}}
+    return records, None
+
+
+def optimade_query(provider, filter_expression, limit, offset=0, cursor="",
+                   fields="chemical_formula_reduced", paging=None, timeout=15):
+    params = {"filter": filter_expression, "page_limit": limit, **(paging or {})}
     if cursor:
         params["page_after"] = cursor
+    elif offset and provider == "aflow":
+        params["page_number"] = offset // limit + 1
     elif offset:
         params["page_offset"] = offset
     if limit > 1:
-        params["response_fields"] = "chemical_formula_reduced"
+        params["response_fields"] = fields
     try:
         response = requests.get(PUBLIC_CATALOGS[provider] + "/structures", params=params,
-                                timeout=(4, 15), allow_redirects=False)
+                                timeout=(4, timeout), allow_redirects=False)
         if response.status_code != 200:
             raise ValueError("Provider returned an unsuccessful response.")
         data = response.json()
@@ -709,13 +1348,11 @@ def optimade_query(provider, filter_expression, limit, offset=0, cursor=""):
 
 
 def public_structure(provider, entry):
-    from pymatgen.core import Structure
-
     if entry in {".", ".."} or not PUBLIC_ID.fullmatch(entry):
         return None, ({"error": "Invalid catalog record ID."}, 400)
     try:
         response = requests.get(PUBLIC_CATALOGS[provider] + "/structures/" + quote(entry, safe=":"),
-                                timeout=(4, 15), allow_redirects=False)
+                                params={"response_fields": GEOMETRY_FIELDS}, timeout=(4, 15), allow_redirects=False)
         if response.status_code == 404:
             return None, ({"error": "This catalog record was not found."}, 404)
         if response.status_code != 200:
@@ -723,6 +1360,12 @@ def public_structure(provider, entry):
         record = response.json()["data"]
     except (requests.RequestException, ValueError, KeyError):
         return None, ({"error": "This catalog could not load the requested crystal."}, 502)
+    return structure_from_record(provider, record)
+
+
+def structure_from_record(provider, record):
+    from pymatgen.core import Structure
+
     try:
         attributes = record["attributes"]
         lattice = attributes["lattice_vectors"]
@@ -734,6 +1377,10 @@ def public_structure(provider, entry):
                                   zip(item["chemical_symbols"], item["concentration"])
                                   if element != "vacancy" and concentration > 0}
                    for item in (attributes.get("species") or [])}
+        if provider == "aflow":
+            # AFLOW reports each element's share of the whole crystal here, not its site occupancy.
+            species = {name: next(iter(contents)) if len(contents) == 1 else contents
+                       for name, contents in species.items()}
         occupancies = [species.get(name, name) for name in names]
         structure = Structure(lattice, occupancies, positions, coords_are_cartesian=True)
         return structure, None

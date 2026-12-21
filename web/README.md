@@ -22,6 +22,28 @@ Build from the repository root with `docker build -f web/Dockerfile -t masgent-w
 
 The GitHub repository stores the source. An HTTPS container host runs the server, authenticates requests and executes the simulation workers.
 
+## All sources search
+
+Choose **All sources** in the catalog list to search the bundled crystals, Materials Project, OQMD, AFLOW, Alexandria and NOMAD together. Results appear as each catalog answers; OQMD can take a minute. Records are combined when they have the same reduced formula and space group and pymatgen's `StructureMatcher` maps one onto the other with volumes per atom within 10%. Magnetic order is not compared. Each combined material keeps all its source records, and you choose which one to preview or simulate. Results are ordered closest first: fewest elements, then the simplest formula, then crystals found in the most sources.
+
+Searching an element, by typing its symbol or selecting it in the periodic table, lists materials that contain it. Each catalog is read in order of element count, pure elements first, up to 200 records per element count. A search reads 100 records per catalog. **Load more records** raises this in steps to 500. Crystals with more than 200 sites, or with unreadable geometry, are listed without being compared. Without `MP_API_KEY` the search covers the other catalogs. Record IDs are looked up only in the catalog they belong to.
+
+## AIMD jobs on the cluster
+
+**DFT workflows → AIMD: generate** builds an AIMD job from a form, shows its files for review, then uploads it to the WPI Turing cluster and submits it to Slurm. It uses the scripts in `Q_Infinite/AIMD` and `Q_Infinite/common`; defaults come from the `wpi` profile in `Q_Infinite/common/cluster_profiles.json`. POTCARs are read from a library folder on the cluster, so none is needed on this server.
+
+Each user connects with their own cluster username and password. The password is used once and not stored. The connection belongs to that browser session and closes on sign-out or after 30 idle minutes (an open job queue page counts as use). The server must be able to reach the cluster (campus network or VPN) and must already trust its host key: run `ssh turing.wpi.edu` once on the server, or point `MASGENT_HPC_KNOWN_HOSTS` at a `known_hosts` file.
+
+**Job queue** (top bar) shows the status and expected completion of each cluster job, the user's other Slurm jobs and the runs on this server. While connected it runs `squeue`, `sacct` and reads each job's `state.json` and `OSZICAR` every 30 seconds; otherwise it shows the last saved progress. Expected completion comes from the measured time per MD step. Before any steps are measured the page shows Slurm's time limit instead, and labels it as a limit. Waiting time between segments is not predicted.
+
+| Variable | Default |
+| --- | --- |
+| `MASGENT_HPC_HOST` | `turing.wpi.edu` |
+| `MASGENT_HPC_PORT` | `22` |
+| `MASGENT_HPC_KNOWN_HOSTS` | Optional extra `known_hosts` file, needed in Docker |
+
+If the VASP module also loads another Slurm version, as on Turing, the job uses the first Slurm client it finds that the cluster's controller accepts. It looks in the login shell, the usual install folders, an interactive shell and the `slurm` modules.
+
 ## Materials Project and ML potentials
 
 Set `MP_API_KEY` as a host secret to enable the authenticated Materials Project catalog. Browse by formula, material ID, or periodic-table elements. Result pages fetch crystal coordinates on demand.

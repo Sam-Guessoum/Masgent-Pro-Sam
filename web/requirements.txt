@@ -6,6 +6,7 @@ h5py
 joblib
 numpy
 pandas
+paramiko>=4,<5
 pydantic>=2,<3
 pymatgen
 pymatgen-analysis-defects

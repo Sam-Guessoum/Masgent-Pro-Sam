@@ -1470,3 +1470,77 @@ class ModelPredictionForAlCoCrFeNi(BaseModel):
         if total > 100.0:
             raise ValueError('The sum of Al, Co, Cr, Fe, and Ni contents must not exceed 100 at.%')
         return self
+
+class GenerateVaspWorkflowOfDosBand(BaseModel):
+    '''
+    Schema for generating a chained VASP workflow (relax -> SCF -> DOS -> band structure) based on given POSCAR
+    '''
+
+    poscar_path: str = Field(
+        os.path.join(os.environ.get('MASGENT_SESSION_RUNS_DIR', ''), 'POSCAR'),
+        description='Path to the POSCAR file. Defaults to "POSCAR" in current directory if not provided.'
+    )
+
+    include_relaxation: bool = Field(
+        True,
+        description='Run a full ISIF=3 relaxation before the SCF. Set False only if the structure is already relaxed. Defaults to True.'
+    )
+
+    spin_mode: Literal['auto', 'non_spin_polarized', 'ferromagnetic'] = Field(
+        'auto',
+        description='Spin treatment: "auto" uses spin polarization with Materials Project initial moments, "non_spin_polarized" uses ISPIN=1, "ferromagnetic" forces ISPIN=2 with parallel moments. Defaults to "auto".'
+    )
+
+    use_hubbard_u: bool = Field(
+        True,
+        description='Apply Materials Project PBE+U values where they are defined (oxides and fluorides of 3d metals and others). Defaults to True.'
+    )
+
+    kpath_convention: Literal['setyawan_curtarolo', 'latimer_munro'] = Field(
+        'setyawan_curtarolo',
+        description='High-symmetry k-path convention for the band structure: "setyawan_curtarolo" converts the structure to its standard primitive cell and uses the familiar labels (Γ, X, L, ...); "latimer_munro" works directly on the given cell (use it for supercells, defect or magnetically ordered cells). Defaults to "setyawan_curtarolo".'
+    )
+
+    relax_kppa: int = Field(1000, description='k-points per reciprocal atom for the relaxation. Defaults to 1000.')
+    scf_kppa: int = Field(3000, description='k-points per reciprocal atom for the self-consistent run. Defaults to 3000.')
+    dos_kppa: int = Field(8000, description='k-points per reciprocal atom for the dense non-self-consistent DOS run. Defaults to 8000.')
+    band_divisions: int = Field(40, description='k-points per high-symmetry segment of the band path. Defaults to 40.')
+    nedos: int = Field(3001, description='Number of DOS grid points (NEDOS). Defaults to 3001.')
+
+    @model_validator(mode='after')
+    def validator(self):
+        if not os.path.isfile(self.poscar_path):
+            raise ValueError(f'POSCAR file not found: {self.poscar_path}')
+        try:
+            _ = Structure.from_file(self.poscar_path)
+        except Exception:
+            raise ValueError(f'Invalid POSCAR file: {self.poscar_path}')
+        for name in ('relax_kppa', 'scf_kppa', 'dos_kppa'):
+            if not 10 <= getattr(self, name) <= 200000:
+                raise ValueError(f'{name} must be between 10 and 200000.')
+        if self.scf_kppa > self.dos_kppa:
+            raise ValueError('dos_kppa must be at least scf_kppa: the DOS run needs a mesh as dense as the SCF one or denser.')
+        if not 5 <= self.band_divisions <= 200:
+            raise ValueError('band_divisions must be between 5 and 200.')
+        if not 301 <= self.nedos <= 20001:
+            raise ValueError('nedos must be between 301 and 20001.')
+        return self
+
+class AnalyzeVaspWorkflowOfDosBand(BaseModel):
+    '''
+    Schema for analyzing a finished DOS + band structure VASP workflow
+    '''
+
+    dos_band_dir: str = Field(..., description='Path to the dos_band_calculations folder holding 03_dos and/or 04_band with vasprun.xml.')
+    energy_min: float = Field(-4.0, description='Lower edge of the plotted energy window relative to the Fermi level / VBM, in eV. Defaults to -4.')
+    energy_max: float = Field(4.0, description='Upper edge of the plotted energy window relative to the Fermi level / VBM, in eV. Defaults to 4.')
+
+    @model_validator(mode='after')
+    def validator(self):
+        if not os.path.isdir(self.dos_band_dir):
+            raise ValueError(f'Folder not found: {self.dos_band_dir}')
+        if not self.energy_min < self.energy_max:
+            raise ValueError('energy_min must be below energy_max.')
+        if self.energy_max - self.energy_min > 60:
+            raise ValueError('The energy window may span at most 60 eV.')
+        return self

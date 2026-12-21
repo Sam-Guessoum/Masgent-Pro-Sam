@@ -116,7 +116,7 @@ export function MlpBenchmark() {
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
-  return <details className="panel">
+  return <details className="card inset">
     <summary>MLP benchmark against DFT</summary>
     <p>Generate the two Figure 11 panels from measured energies and runtimes. Use matching structures for the energy comparison. Enter one measurement per engine and material or atom count.</p>
     <form onSubmit={generate}>
@@ -124,7 +124,7 @@ export function MlpBenchmark() {
         placeholder={energies.join(',')} /></label>
       <label>Runtime CSV<textarea rows="4" required value={timingCsv} onChange={event => setTimingCsv(event.target.value)}
         placeholder={timings.join(',')} /></label>
-      <button className="primary">Generate benchmark plots</button>
+      <button className="btn btn-primary">Generate benchmark plots</button>
     </form>
     {error && <p className="error" role="alert">{error}</p>}
     {charts && <figure>
@@ -134,7 +134,7 @@ export function MlpBenchmark() {
         <Panel rows={charts.energy} />
         <g transform="translate(500,0)"><Panel rows={charts.runtime} runtime /></g>
       </svg>
-      <button className="secondary" onClick={download}>Download SVG</button>
+      <button className="btn btn-ghost" onClick={download}>Download SVG</button>
     </figure>}
   </details>;
 }

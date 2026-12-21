@@ -294,6 +294,9 @@ def summarize(rec: Any) -> dict[str, Any]:
                 s.update({"V0 (Å³/atom)": round(fit["V0_A3"], 4), "B0 (GPa)": round(fit["B0_GPa"], 1)})
         elif func == "analyze_vasp_workflow_of_neb" and (p := _first(files, "energy_barrier.txt")):
             s["Barrier (meV)"] = round(parse_keyvals(p).get("Energy Barrier", float("nan")), 2)
+        elif func == "analyze_vasp_workflow_of_dos_band":
+            if "band_gap_eV" in res:
+                s["Gap (eV)"] = res["band_gap_eV"]
         elif func == "analyze_vasp_workflow_of_aimd" and (p := _first(files, "aimd_activation_energy.txt")):
             s["Ea (meV)"] = parse_keyvals(p).get("Activation Energy")
         elif func == "model_prediction_for_AlMgSiSc" and (p := _first(files, "AlMgSiSc_prediction.txt")):
