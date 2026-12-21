@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { EmptyState, Icon, Modal, Skeleton, useToast } from './ui.jsx';
+import { EmptyState, Icon, Modal, Skeleton, StatusBadge, useInterval, useToast } from './ui.jsx';
 
 const encoded = name => name.split('/').map(encodeURIComponent).join('/');
 
@@ -73,4 +73,75 @@ export function GraphAnalysis({ run, api, onError }) {
       <img className="zoomed-plot" src={`${base}/plot/${encoded(zoomed)}`} alt={zoomed.split('/').pop()} />
     </Modal>}
   </div>;
+}
+
+const DOS_BAND_TOOLS = ['generate_vasp_workflow_of_dos_band', 'run_vasp_workflow_of_dos_band', 'analyze_vasp_workflow_of_dos_band'];
+export const isDosBandTool = id => DOS_BAND_TOOLS.includes(id);
+const active = status => ['queued', 'running'].includes(status);
+
+/** Live result of a DOS & band run on the tool page: status, the next step, and the analysis of the same run in place. */
+export function DosBandRunPanel({ runId, api, catalog, onError, onRunsChanged }) {
+  const [currentId, setCurrentId] = useState(runId);
+  const [run, setRun] = useState(null);
+  const [showAnalysis, setShowAnalysis] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const toast = useToast();
+  useEffect(() => { setCurrentId(runId); setRun(null); setShowAnalysis(false); }, [runId]);
+
+  const load = () => api('/runs/' + encodeURIComponent(currentId)).then(setRun).catch(onError);
+  useEffect(() => { load(); }, [currentId]);
+  useInterval(load, !run || active(run.status) ? 2000 : null);
+  const wasActive = React.useRef(false);
+  useEffect(() => {
+    if (!run) return;
+    if (wasActive.current && !active(run.status)) onRunsChanged?.();
+    wasActive.current = active(run.status);
+  }, [run?.status]);
+
+  if (!run) return <section className="card run-panel"><Skeleton lines={3} /></section>;
+  const vaspTool = catalog.tools.find(item => item.id === 'run_vasp_workflow_of_dos_band');
+  const generated = run.tool === 'generate_vasp_workflow_of_dos_band' && run.status === 'succeeded';
+  const analyzable = run.status === 'succeeded' && hasGraphAnalysis(run);
+
+  async function runVasp() {
+    setStarting(true);
+    try {
+      const data = await api('/runs', { tool: vaspTool.id, label: `${run.label || run.title} · local VASP`,
+        params: { dos_band_dir: { run: run.run_id }, mpi_ranks: 8 } });
+      toast('VASP started on this machine. This card follows it; the analysis button appears when it finishes.', { tone: 'success' });
+      onRunsChanged?.();
+      setCurrentId(data.run_id);
+      setRun(null);
+    } catch (error) { onError(error); } finally { setStarting(false); }
+  }
+
+  const tone = run.status === 'failed' ? 'alert-error' : run.status === 'succeeded' ? 'alert-success' : 'alert-info';
+  return <section className="card run-panel slide-in" aria-live="polite">
+    <div className="run-panel-head">
+      <div>
+        <p className="eyebrow">This run</p>
+        <h3>{run.label || run.title}</h3>
+      </div>
+      <StatusBadge status={run.status} />
+    </div>
+    {active(run.status) && <div className="progress-block">
+      <div className="progress"><span /></div>
+      <p className="muted">{run.status === 'queued' ? 'Waiting in queue…'
+        : run.tool === 'run_vasp_workflow_of_dos_band' ? 'VASP is running the workflow stages; BoltzTraP2 transport can take 20–45 minutes. You can leave this page — the run continues in the Results library.'
+        : 'Running…'}</p>
+    </div>}
+    {run.message && <div className={'alert ' + tone}><Icon name={run.status === 'failed' ? 'alert' : run.status === 'succeeded' ? 'check' : 'info'} size={16} />
+      <span>{run.message}</span></div>}
+    <div className="action-bar">
+      {generated && vaspTool && <button className="btn btn-primary btn-sm" onClick={runVasp} disabled={starting || Boolean(vaspTool.unavailable)}
+        title={vaspTool.unavailable || 'Run this workflow with VASP on this machine, then show its analysis here'}>
+        {starting ? <span className="spinner spinner-light" /> : <Icon name="play" size={14} />} Run VASP &amp; show analysis</button>}
+      {analyzable && <button className={'btn btn-sm ' + (showAnalysis ? 'btn-ghost' : 'btn-primary')} aria-expanded={showAnalysis}
+        onClick={() => setShowAnalysis(!showAnalysis)}>
+        <Icon name="sparkle" size={14} /> {showAnalysis ? 'Hide DOS & band analysis' : 'Show DOS & band analysis'}</button>}
+      <a className="btn btn-ghost btn-sm" href={'#/results/' + encodeURIComponent(run.run_id)}><Icon name="folder" size={14} /> Open in Results library</a>
+    </div>
+    {generated && vaspTool?.unavailable && <p className="muted small">{vaspTool.unavailable}</p>}
+    {showAnalysis && analyzable && <div className="run-panel-analysis"><GraphAnalysis run={run} api={api} onError={onError} /></div>}
+  </section>;
 }

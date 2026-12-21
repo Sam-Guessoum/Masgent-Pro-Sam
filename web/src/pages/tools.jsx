@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api, encodeFile, MAX_UPLOAD } from '../api.js';
 import { useWorkspace } from '../context.js';
 import { ApiKeyForm } from './apikey.jsx';
+import { DosBandRunPanel, isDosBandTool } from '../analysis.jsx';
 import { EmptyState, Icon, Markdown, groupIcons, navigate, runtimeLabels, useToast } from '../ui.jsx';
 
 const PREFILL_KEY = 'masgent-prefill';
@@ -130,6 +131,7 @@ function ToolForm({ tool }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [activePreset, setActivePreset] = useState('');
+  const [liveRun, setLiveRun] = useState('');
   const set = (name, value) => { setValues(previous => ({ ...previous, [name]: value })); setActivePreset(''); };
   const fields = tool.fields.filter(field => isVisible(field, values));
 
@@ -154,7 +156,9 @@ function ToolForm({ tool }) {
       const result = await api('/runs', { tool: tool.id, params, label: label.trim() });
       toast(`${tool.title} submitted.`, { tone: 'success' });
       refreshRuns();
-      navigate('results', result.run_id);
+      // DOS & band runs stay on this page: their result, the VASP step and the analysis show below the form.
+      if (isDosBandTool(tool.id)) setLiveRun(result.run_id);
+      else navigate('results', result.run_id);
     } catch (err) {
       if (err.status === 401) reportError(err);
       else setError(err.message);
@@ -182,7 +186,8 @@ function ToolForm({ tool }) {
     });
   }, [hostElements, tool]);
 
-  return <form className="tool-form" onSubmit={submit} noValidate={false}>
+  return <>
+  <form className="tool-form" onSubmit={submit} noValidate={false}>
     {tool.presets?.length > 0 && <div className="presets">
       <span className="presets-label"><Icon name="sparkle" size={14} /> Presets</span>
       {tool.presets.map(preset => <button key={preset.name} type="button" className="preset" aria-pressed={activePreset === preset.name}
@@ -208,7 +213,9 @@ function ToolForm({ tool }) {
       </div>
     </div>
     {error && <p className="alert alert-error shake" role="alert"><Icon name="alert" size={16} /> {error}</p>}
-  </form>;
+  </form>
+    {liveRun && <DosBandRunPanel runId={liveRun} api={api} catalog={catalog} onError={reportError} onRunsChanged={refreshRuns} />}
+  </>;
 }
 
 function coerce(field, value) {
