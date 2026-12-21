@@ -58,7 +58,7 @@ def build_model(provider: str):  # noqa: ANN201
 
     if provider.startswith("Masgent"):
         return OpenAIChatModel(spec["model"], provider=OpenAIProvider(base_url="https://masgent-ai.onrender.com/v1",
-                                                                      api_key=get_secret("OPENAI_API_KEY") or "not-needed"))
+                                                                      api_key="not-needed"))
     if provider.startswith("OpenAI"):
         return OpenAIChatModel(spec["model"], provider=OpenAIProvider(api_key=key))
     if provider.startswith("Anthropic"):
