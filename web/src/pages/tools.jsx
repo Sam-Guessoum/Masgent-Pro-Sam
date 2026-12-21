@@ -71,7 +71,7 @@ function ToolPanel({ tool }) {
     <div className="tool-panel-head">
       <div>
         <h2 id="tool-title">{tool.title}</h2>
-        <p className="muted">{tool.description}</p>
+        <p className="muted">{toolGuide[tool.id] || tool.description}</p>
       </div>
       {!onCluster && <div className="chips">
         <span className={'chip runtime-' + tool.runtime}><Icon name="clock" size={13} /> {runtimeLabels[tool.runtime] || tool.runtime}</span>
@@ -384,6 +384,44 @@ function SqsEditor({ value, set, elements }) {
 }
 
 
+const toolGuide = {
+  "convert_structure_format": "Save a crystal in another file format for use in a different simulation package.",
+  "convert_poscar_coordinates": "Switch between fractional and Cartesian atomic coordinates in a POSCAR.",
+  "generate_supercell_from_poscar": "Repeat a crystal along each axis to make room for defects or larger simulations.",
+  "generate_vasp_poscar_with_vacancy_defects": "Remove selected atoms to model empty lattice sites.",
+  "generate_vasp_poscar_with_substitution_defects": "Replace host atoms with another element to study doping.",
+  "generate_vasp_poscar_with_interstitial_defects": "Place extra atoms in gaps between lattice sites.",
+  "generate_surface_slab_from_poscar": "Cut a bulk crystal along a chosen plane and add a vacuum layer.",
+  "customize_vasp_kpoints_with_accuracy": "Choose how densely VASP samples reciprocal space to balance accuracy and cost.",
+  "generate_interface_from_poscars": "Match two crystal surfaces and stack them to model their interface.",
+  "generate_vasp_poscar": "Find a crystal by chemical formula and save its structure as a POSCAR.",
+  "generate_vasp_inputs_from_poscar:incar": "Create the settings file that tells VASP which calculation to perform.",
+  "generate_vasp_inputs_from_poscar": "Prepare the structure, settings, sampling grid and pseudopotentials for a VASP run.",
+  "generate_vasp_workflow_of_convergence_tests": "Prepare several cutoff energies and sampling grids to test when the energy settles.",
+  "generate_vasp_workflow_of_eos": "Prepare compressed and expanded cells to find the equilibrium volume.",
+  "generate_vasp_workflow_of_elastic_constants": "Generate strained cells to measure how a crystal resists deformation.",
+  "generate_vasp_workflow_of_aimd": "Set up atomic motion at selected temperatures or submit a job to a connected cluster.",
+  "generate_vasp_workflow_of_neb": "Build intermediate images between two structures to study an atomic migration path.",
+  "generate_vasp_workflow_of_dos_band": "Prepare calculations for electronic bands and the density of available states.",
+  "analyze_vasp_workflow_of_convergence_tests": "Compare completed runs to find a cutoff and sampling grid that give stable energies.",
+  "analyze_vasp_workflow_of_eos": "Fit energy versus volume to estimate the equilibrium volume and bulk modulus.",
+  "analyze_vasp_workflow_of_elastic_constants": "Convert stress responses into a stiffness matrix and elastic moduli.",
+  "analyze_vasp_workflow_of_aimd": "Track how far atoms move over time to estimate diffusion.",
+  "analyze_vasp_workflow_of_neb": "Find the energy barrier along a migration path from completed image calculations.",
+  "analyze_vasp_workflow_of_dos_band": "Inspect electronic energy levels and the density of states from VASP outputs.",
+  "analyze_features_for_machine_learning": "Check which input features vary together before training a model.",
+  "reduce_dimensions_for_machine_learning": "Compress many correlated features into fewer coordinates while retaining important variation.",
+  "generate_vasp_inputs_hpc_slurm_script": "Write a Slurm script specifying resources and commands for a cluster job.",
+  "generate_sqs_from_poscar": "Build an alloy cell that approximates random atomic mixing at a chosen composition.",
+  "augment_data_for_machine_learning": "Generate synthetic training rows to supplement a small dataset.",
+  "design_model_for_machine_learning": "Compare model settings across trials to find a promising configuration.",
+  "train_model_for_machine_learning": "Fit a model to labelled data and compare predictions with reference values.",
+  "retrain_model_for_machine_learning": "Update an existing model with additional observations.",
+  "model_prediction_for_AlMgSiSc": "Estimate mechanical properties for a scandium-modified aluminium alloy.",
+  "model_prediction_for_AlCoCrFeNi": "Estimate phase stability and elastic properties for a high-entropy alloy.",
+  "run_simulation_using_mlps": "Use a trained potential to estimate energy, stiffness or atomic motion without running VASP."
+};
+
 const figureIndex = {
   "encut_tests": [
     "Plane-wave cutoff convergence",
@@ -446,52 +484,52 @@ const figureIndex = {
     "IMPDGroup/Masgent \u00b7 example output"
   ],
   "liu-4": [
-    "Figure 4 \u00b7 Crystal viewer",
+    "Crystal viewer",
     "https://doi.org/10.1039/D6DD00043F",
     "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
   ],
   "liu-5": [
-    "Figure 5 \u00b7 Vacancies, substitutions and interstitials",
+    "Vacancies, substitutions and interstitials",
     "https://doi.org/10.1039/D6DD00043F",
     "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
   ],
   "liu-6": [
-    "Figure 6 \u00b7 Supercell and disordered alloy (SQS)",
+    "Supercell and disordered alloy (SQS)",
     "https://doi.org/10.1039/D6DD00043F",
     "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
   ],
   "liu-7": [
-    "Figure 7 \u00b7 Slabs and interfaces",
+    "Slabs and interfaces",
     "https://doi.org/10.1039/D6DD00043F",
     "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
   ],
   "liu-8": [
-    "Figure 8 \u00b7 VASP workflow directory layouts",
+    "VASP workflow directory layouts",
     "https://doi.org/10.1039/D6DD00043F",
     "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
   ],
   "liu-9": [
-    "Figure 9 \u00b7 ML potential workflow",
+    "ML potential workflow",
     "https://doi.org/10.1039/D6DD00043F",
     "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
   ],
   "liu-10": [
-    "Figure 10 \u00b7 Machine learning workflows",
+    "Machine learning workflows",
     "https://doi.org/10.1039/D6DD00043F",
     "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
   ],
   "liu-11": [
-    "Figure 11 \u00b7 ML potential benchmarks",
+    "ML potential benchmarks",
     "https://doi.org/10.1039/D6DD00043F",
     "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
   ],
   "liu-12": [
-    "Figure 12 \u00b7 DFT case studies \u00b7 convergence, EOS, diffusion and migration",
+    "DFT case studies \u00b7 convergence, EOS, diffusion and migration",
     "https://doi.org/10.1039/D6DD00043F",
     "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
   ],
   "liu-13": [
-    "Figure 13 \u00b7 Al\u2013Co\u2013Cr\u2013Fe\u2013Ni case study",
+    "Al\u2013Co\u2013Cr\u2013Fe\u2013Ni case study",
     "https://doi.org/10.1039/D6DD00043F",
     "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
   ]
@@ -627,8 +665,7 @@ function ReferenceFigures({ tool }) {
   const [title, source, credit] = figureIndex[id];
   const image = './assets/' + id + '.png';
   return <details className="card inset" open={Boolean(tool.unavailable || tool.local_unavailable)}>
-    <summary><strong>Reference examples ({keys.length})</strong> · Published figures and sample outputs</summary>
-    <p className="muted">These examples use the authors’ inputs. Changing this form does not recalculate them.</p>
+    <summary><strong>{keys.length === 1 ? 'Example' : 'Examples'}</strong></summary>
     {keys.length > 1 && <div className="presets">{keys.map((key, i) =>
       <button type="button" className="preset" key={key} aria-pressed={key === id}
         onClick={() => select(i)}>{figureIndex[key][0]}</button>)}</div>}
@@ -636,9 +673,9 @@ function ReferenceFigures({ tool }) {
       <a href={image} target="_blank" rel="noreferrer">
         <img key={id} width="100%" loading="lazy" src={image} alt={title} />
       </a>
-      <figcaption><strong>{title}</strong><br />
-        <a href={source} target="_blank" rel="noreferrer">{credit}</a>
-        {' · '}<a href={image} download>Download PNG</a>
+      <figcaption><strong>{title}</strong><br /><small className="muted">Example · 
+        <a href={source} target="_blank" rel="noreferrer" title={credit}>{credit.startsWith("Liu") ? "Liu et al. · CC BY 4.0" : "Masgent"}</a>
+        {' · '}<a href={image} download>Download PNG</a></small>
       </figcaption>
     </figure>
   </details>;
