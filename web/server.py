@@ -525,6 +525,37 @@ def create_app():
         except (ValueError, OSError, csv.Error):
             return {"error": "Could not read the calculation data."}, 422
 
+    @app.get("/api/runs/<run_id>/analysis")
+    def result_analysis(run_id):
+        """Written analysis of the DOS & band graphs of a run, computed from its result files."""
+        from masgent.utils import dos_band_analysis
+
+        run = find_run(run_id)
+        files_dir = run.files_dir.resolve()
+        gaps = sorted((p for p in run.output_files() if p.name == "band_gap.json" and not p.is_symlink()),
+                      key=lambda p: len(p.relative_to(run.files_dir).parts))
+        if not gaps:
+            return {"error": "This run has no DOS & band results to analyze."}, 404
+        base = gaps[0].parent
+        if not base.resolve().is_relative_to(files_dir):
+            abort(404)
+        try:
+            analysis = dos_band_analysis.analyze(base)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            return {"error": f"Could not analyze the graphs: {clean_paths(str(error))}"}, 422
+        prefix = base.relative_to(run.files_dir).as_posix()
+        prefix = "" if prefix == "." else prefix + "/"
+        for section in analysis["sections"]:
+            if section.get("figure"):
+                section["figure"] = prefix + section["figure"]
+            section["figures"] = [prefix + name for name in section.get("figures", [])]
+            if section.get("data_file"):
+                section["data_file"] = prefix + section["data_file"]
+        report = prefix + dos_band_analysis.ANALYSIS_MD
+        analysis["report_file"] = report if (base / dos_band_analysis.ANALYSIS_MD).is_file() else None
+        analysis["markdown"] = dos_band_analysis.to_markdown(analysis)
+        return analysis
+
     @app.get("/api/catalogs/<provider>/search")
     def public_search(provider):
         from pymatgen.core import Composition, Element

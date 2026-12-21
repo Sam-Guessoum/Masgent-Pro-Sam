@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, encodePath } from '../api.js';
 import { useWorkspace } from '../context.js';
 import { CalculationResults } from '../results.jsx';
+import { GraphAnalysis, hasGraphAnalysis } from '../analysis.jsx';
 import { CrystalPreview } from '../materials.jsx';
 import { EmptyState, Icon, Skeleton, StatusBadge, formatDate, formatDuration, navigate, useInterval, useToast } from '../ui.jsx';
 import { prefillTool } from './tools.jsx';
@@ -102,6 +103,7 @@ function RunDetail({ runId, onChanged }) {
   if (!run) return <section className="card run-detail"><Skeleton lines={6} /></section>;
 
   const tool = catalog.tools.find(item => item.id === run.tool);
+  const showAnalysis = !isActive(run.status) && hasGraphAnalysis(run);
   const act = async (path, body, message) => {
     try { await api(`/runs/${encodeURIComponent(runId)}/${path}`, body); if (message) toast(message, { tone: 'success' }); await load(); onChanged(); }
     catch (error) { reportError(error); }
@@ -146,7 +148,8 @@ function RunDetail({ runId, onChanged }) {
     </div>
 
     <div className="tabs" role="tablist">
-      {[['results', 'Results'], ['files', `Files (${run.files.length})`], ['log', 'Log'], ['details', 'Details']].map(([id, label]) =>
+      {[['results', 'Results'], ['files', `Files (${run.files.length})`], ['log', 'Log'], ['details', 'Details'],
+        ...(showAnalysis ? [['analysis', 'Analysis']] : [])].map(([id, label]) =>
         <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>{label}</button>)}
     </div>
     <div className="tab-panel" key={tab}>
@@ -154,6 +157,7 @@ function RunDetail({ runId, onChanged }) {
       {tab === 'files' && <FileList run={run} />}
       {tab === 'log' && <RunLog runId={runId} live={isActive(run.status)} />}
       {tab === 'details' && <Details run={run} save={notes => act('meta', { notes }, 'Notes saved.')} />}
+      {tab === 'analysis' && showAnalysis && <GraphAnalysis run={run} api={api} onError={reportError} />}
     </div>
   </section>;
 }

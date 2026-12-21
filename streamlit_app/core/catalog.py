@@ -442,36 +442,44 @@ CATALOG: list[UiTool] = [
     UiTool(
         id="generate_vasp_workflow_of_dos_band", func="generate_vasp_workflow_of_dos_band", title="DOS & band structure: generate",
         page="workflows", section="DOS & band", cli="1.3.6", runtime="seconds",
-        summary="Chained relax → SCF → DOS → band-structure VASP workflow with one Slurm script.",
-        help=("**What it does:** prepares four stages that run in order from one `RUN_ME.sh`: an ISIF=3 relaxation (restarted from "
-              "CONTCAR until converged), a self-consistent run that writes CHGCAR, a dense non-self-consistent mesh for the "
-              "tetrahedron DOS with element projections, and a non-self-consistent band structure along a high-symmetry k-path. "
-              "Finished stages are marked and skipped on resubmission.\n\n"
-              "**Spin:** *auto* turns on spin polarization (ISPIN=2, Materials Project moments) only when a d- or f-block element is present.\n\n"
-              "**k-path:** *Standard primitive* (Setyawan–Curtarolo) converts the cell to its standard primitive form and uses the familiar labels; "
-              "*Keep my cell* (Latimer–Munro) builds the path for the cell exactly as given, for supercells, defect or magnetically ordered cells.\n\n"
-              "**POTCAR:** written when a pseudopotential library is configured; otherwise `POTCAR.spec` lists the symbols to use."),
+        summary="Q_Infinite DOS_Band workflow: magnetic screening, staged relaxation, SCF, DOS, band structure and BoltzTraP2 transport in one job.",
+        help=("**Methodology:** the [Q_Infinite DOS_Band](https://github.com/Songgy25/Q_Infinite/tree/main/DOS_Band) workflow, "
+              "run by one `RUN_ME.sh`:\n\n"
+              "1. **Magnetic screening** (structures with V, Cr, Mn, Fe, Co, Ni, Ce, Pr, Nd, Sm, Eu or Gd): FM, alternating AFM and "
+              "layered AFM along a, b, c on the fixed structure; the lowest energy wins (`magnetic_selection.json`). "
+              "Otherwise a single-point **electronic probe**.\n"
+              "2. **Metal or not:** probe gap < 0.05 eV → metal; sets the relaxation smearing (`electronic_classification.json`).\n"
+              "3. **Relaxation:** *bulk_robust* = pre-SCF → ISIF=7 volume → ISIF=2 ions (EDIFFG −0.05) → ISIF=3 full cell; *direct* = one ISIF=3.\n"
+              "4. **02_scf** ISMEAR=−5, writes CHGCAR · **03_dos** ICHARG=11, ISMEAR=−5, LORBIT=11, NEDOS 5000 "
+              "(with transport: kppa 12000 and 1.5 × the SCF bands) · **04_band** ICHARG=11 on the SeeK-path (HPKOT) path of the relaxed cell, ISMEAR=0.\n"
+              "5. **Figure:** band structure + total and element DOS on one energy zero (VBM, or E_F for metals), −4…4 eV → `band_dos_elements.png`, `band_gap.json`.\n"
+              "6. **05_btp2:** BoltzTraP2 conductivity and Seebeck coefficient, 10–1200 K, −10¹⁹ / 0 / +10¹⁹ cm⁻³, "
+              "relaxation time of Wang et al., PRB 107, 035118 (2023).\n\n"
+              "**Method:** *auto* = PBE+U (Materials Project U) for oxides/fluorides of V, Cr, Mn, Fe, Co, Ni, Mo, W; otherwise PBE. "
+              "ENCUT 520 eV, MP-compatible POTCARs. Every other setting is in `workflow_settings.json` in the folder.\n\n"
+              "**Cluster needs:** Python with pymatgen, `seekpath`, and `BoltzTraP2` when transport is on."),
         fields={"poscar_path": FieldUI(kind=S, label="Structure"),
-                "include_relaxation": FieldUI(kind="toggle", label="Relax the structure first (ISIF=3)", default=True),
-                "spin_mode": FieldUI(kind="segmented", label="Spin", options=["auto", "non_spin_polarized", "ferromagnetic"],
-                                     option_labels={"auto": "Auto", "non_spin_polarized": "Non-spin-polarized", "ferromagnetic": "Ferromagnetic"},
-                                     default="auto"),
-                "use_hubbard_u": FieldUI(kind="toggle", label="Apply PBE+U where Materials Project defines U", default=True),
-                "kpath_convention": FieldUI(kind="segmented", label="Band k-path", options=["setyawan_curtarolo", "latimer_munro"],
-                                            option_labels={"setyawan_curtarolo": "Standard primitive (Γ, X, L …)", "latimer_munro": "Keep my cell (supercells, magnetic order)"},
-                                            default="setyawan_curtarolo"),
-                "relax_kppa": FieldUI(kind="int", label="Relaxation k-points per atom", min=10, max=200000, default=1000),
-                "scf_kppa": FieldUI(kind="int", label="SCF k-points per atom", min=10, max=200000, default=3000),
-                "dos_kppa": FieldUI(kind="int", label="DOS k-points per atom", min=10, max=200000, default=8000),
-                "band_divisions": FieldUI(kind="int", label="Points per band-path segment", min=5, max=200, default=40),
-                "nedos": FieldUI(kind="int", label="DOS grid points (NEDOS)", min=301, max=20001, default=3001)},
+                "method": FieldUI(kind="segmented", label="Method", options=["auto", "pbe", "pbeu", "hse06"],
+                                  option_labels={"auto": "Auto", "pbe": "PBE", "pbeu": "PBE+U", "hse06": "HSE06"}, default="auto"),
+                "relaxation_mode": FieldUI(kind="segmented", label="Relaxation", options=["bulk_robust", "direct"],
+                                           option_labels={"bulk_robust": "Staged: ISIF 7 → 2 → 3", "direct": "Direct: ISIF 3"},
+                                           default="bulk_robust"),
+                "magnetic_screening": FieldUI(kind="toggle", label="Magnetic screening (FM / AFM candidates)", default=True),
+                "transport": FieldUI(kind="toggle", label="BoltzTraP2 transport (conductivity, Seebeck)", default=True),
+                "kppa_relax": FieldUI(kind="int", label="Relaxation k-points per atom", min=10, max=200000, default=1000),
+                "kppa_scf": FieldUI(kind="int", label="SCF k-points per atom", min=10, max=200000, default=5000),
+                "kppa_dos": FieldUI(kind="int", label="DOS k-points per atom (transport off)", min=10, max=200000, default=8000),
+                "btp2_kppa": FieldUI(kind="int", label="DOS + transport k-points per atom", min=10, max=200000, default=12000),
+                "band_points": FieldUI(kind="int", label="Points per band-path segment", min=2, max=200, default=15),
+                "nedos": FieldUI(kind="int", label="DOS grid points (NEDOS)", min=301, max=20001, default=5000)},
         presets={"Diamond Si": {"poscar_path": "example:Diamond Si"},
                  "Zinc-blende GaAs": {"poscar_path": "example:Zinc-blende GaAs"},
-                 "NiO (spin-polarized, PBE+U)": {"poscar_path": "example:Rock-salt NiO", "spin_mode": "ferromagnetic"},
+                 "NiO (magnetic, PBE+U)": {"poscar_path": "example:Rock-salt NiO"},
                  "fcc Al (metal)": EX_AL},
-        order=["poscar_path", "include_relaxation", "spin_mode", "use_hubbard_u", "kpath_convention",
-               "relax_kppa", "scf_kppa", "dos_kppa", "band_divisions", "nedos"],
-        keywords=["dos", "density of states", "band", "band structure", "band gap", "electronic structure", "kpath", "pdos"],
+        order=["poscar_path", "method", "relaxation_mode", "magnetic_screening", "transport",
+               "kppa_relax", "kppa_scf", "kppa_dos", "btp2_kppa", "band_points", "nedos"],
+        keywords=["dos", "density of states", "band", "band structure", "band gap", "electronic structure", "kpath", "pdos",
+                  "boltztrap", "transport", "seebeck", "conductivity", "magnetic", "q_infinite"],
     ),
     # ============================================================ DFT WORKFLOWS: analyze
     UiTool(
@@ -528,16 +536,18 @@ CATALOG: list[UiTool] = [
     UiTool(
         id="analyze_vasp_workflow_of_dos_band", func="analyze_vasp_workflow_of_dos_band", title="DOS & band structure: analyze",
         page="workflows", section="DOS & band", cli="1.4.6", runtime="seconds", needs=["VASP_OUTPUTS"],
-        summary="Band gap, band structure along the k-path, total and element-projected DOS.",
-        help=("Upload the finished `dos_band_calculations` folder as a ZIP (at least `03_dos/vasprun.xml` and/or `04_band/vasprun.xml`, "
-              "plus `04_band/KPOINTS` for the k-point labels). Energies are plotted relative to the valence-band maximum for "
-              "semiconductors and to the Fermi level for metals; spin-down DOS is drawn as negative. Outputs: the combined plot, "
-              "`band_gap.json` (gap, direct/indirect, VBM, CBM, transition), `band_data.csv` and `dos_data.csv`."),
-        fields={"dos_band_dir": FieldUI(kind="folder", label="DOS & band results folder", folder_kind="dos_band"),
-                "energy_min": FieldUI(kind="float", label="Energy window: minimum (eV)", min=-30, max=0, step=0.5, default=-4.0),
-                "energy_max": FieldUI(kind="float", label="Energy window: maximum (eV)", min=0, max=30, step=0.5, default=4.0)},
-        validators=[_folder_has("dos_band", ["**/03_dos/vasprun.xml", "**/04_band/vasprun.xml"])],
-        keywords=["dos", "band", "band gap", "analysis", "electronic structure", "pdos"],
+        summary="band_dos_elements.png, band gap and BoltzTraP2 transport from a finished DOS & band workflow.",
+        help=("Upload the finished `dos_band_calculations` folder as a ZIP (`02_scf`, `03_dos` and `04_band` with their outputs, "
+              "plus `band_kpath.json`, `workflow_settings.json` and `05_btp2` if present).\n\n"
+              "**Figure** (`band_dos_elements.png`): band structure (spin up red, spin down blue) next to the total DOS (black) and "
+              "the DOS of each element, spin down drawn negative. Both panels share one energy zero: the VBM when the 02_scf "
+              "occupations show a gap, otherwise the 02_scf Fermi level (`energy_reference.json`). The DOS axis ends at the 99.5 % "
+              "quantile of the DOS in the window × 1.1.\n\n"
+              "**Band gap** (`band_gap.json`): gap along the band path, direct or indirect, and the transition.\n\n"
+              "**Transport** (`05_btp2/by_doping/<doping>/`): conductivity and Seebeck coefficient (BTE and Wang et al.) vs temperature."),
+        fields={"dos_band_dir": FieldUI(kind="folder", label="DOS & band results folder", folder_kind="dos_band")},
+        validators=[_folder_has("dos_band", ["**/04_band/vasprun.xml"])],
+        keywords=["dos", "band", "band gap", "analysis", "electronic structure", "pdos", "boltztrap", "seebeck", "conductivity"],
     ),
     # ============================================================ MLP
     UiTool(

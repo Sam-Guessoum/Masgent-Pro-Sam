@@ -48,7 +48,13 @@ ANALYSIS_EXAMPLES: dict[str, Path] = {
 }
 
 #: Files the analysis tools actually read (everything else is skipped).
-ANALYSIS_WHITELIST = {"vasprun.xml", "OUTCAR", "OSZICAR", "XDATCAR", "INCAR", "POSCAR", "CONTCAR", "KPOINTS"}
+ANALYSIS_WHITELIST = {"vasprun.xml", "OUTCAR", "OSZICAR", "XDATCAR", "INCAR", "POSCAR", "CONTCAR", "KPOINTS",
+                      # DOS & band workflow: 02_scf eigenvalues (energy zero), workflow reports and BoltzTraP2 tables.
+                      "EIGENVAL", "CONTCAR.relaxed", "workflow_settings.json", "workflow_report.json", "band_kpath.json",
+                      "magnetic_selection.json", "electronic_classification.json", "parallel_report.json",
+                      "btp2_output_manifest.json", "transport_with_tau.csv", "tau_model.json", "conductivity_vs_temperature.png",
+                      "seebeck_BTE_vs_temperature.png", "seebeck_Wang_et_al_vs_temperature.png",
+                      "seebeck_BTE_vs_Wang_et_al.png", "transport_vs_temperature.png"}
 
 
 def structure_path(name: str) -> Path | None:
