@@ -7,17 +7,18 @@ import { Icon, formatDate, formatDuration, useInterval } from './ui.jsx';
 
 const STATUS = {
   draft: ['Ready to submit', 'info'], submitting: ['Submitting', 'info'], submitted: ['Submitted', 'success'],
-  failed: ['Not submitted', 'danger'], unknown: ['Check the cluster', 'warning'],
+  failed: ['Not submitted', 'danger'], unknown: ['Check the cluster', 'warning'], cancelled: ['Cancelled', 'muted'],
 };
 const LIVE = {
   pending: ['Waiting in queue', 'warning'], running: ['Running', 'info'], analysing: ['Analysing', 'info'],
-  finished: ['Finished', 'success'], failed: ['Needs attention', 'danger'],
+  finished: ['Finished', 'success'], failed: ['Needs attention', 'danger'], paused: ['NEB done, next stage not started', 'warning'],
 };
-const RUN_STATE = { pending: 'Waiting', running: 'Running', complete: 'Done', failed: 'Failed', stopped: 'Stopped' };
+const RUN_STATE = { pending: 'Waiting', running: 'Running', complete: 'Done', failed: 'Failed', stopped: 'Stopped', waiting: 'Not started' };
 
 /** The Slurm state once the queue has been read, and the submission state before that. */
 export function JobBadge({ job }) {
-  const [label, tone] = (job.status === 'submitted' || job.live) && LIVE[job.live?.state] || STATUS[job.status] || [job.status, 'muted'];
+  const [label, tone] = job.status !== 'cancelled' && (job.status === 'submitted' || job.live) && LIVE[job.live?.state]
+    || STATUS[job.status] || [job.status, 'muted'];
   const moving = job.status === 'submitting' || ['running', 'analysing'].includes(job.live?.state);
   return <span className={'badge badge-' + tone}>{moving && <span className="pulse-dot" aria-hidden="true" />}{label}</span>;
 }
@@ -67,8 +68,42 @@ function expected(live) {
     : 'Slurm has not given a start time yet. An estimate appears once the job is running.'];
 }
 
-export function JobProgress({ live }) {
-  const [when, why] = expected(live);
+/** Stages of an NEB job, its barrier once known, and when the current Slurm job's time limit ends. */
+function NebProgress({ live, cancelled }) {
+  const { results = {} } = live;
+  const when = cancelled ? CANCELLED : live.state === 'finished' ? ['Finished', '']
+    : live.state === 'paused' || live.state === 'failed' ? ['No completion time', live.note]
+    : live.finish ? [`Time limit ends ${formatWhen(live.finish)}`, `For the current stage (${live.current}). Relaxations and the NEB stop when they converge, usually well before this, so it is a limit, not an estimate.`]
+    : ['Not known yet', 'Slurm has not given a start time yet.'];
+  const facts = [
+    ['Forward barrier', results.forward_barrier_eV, value => `${value.toFixed(3)} eV`],
+    ['Reverse barrier', results.reverse_barrier_eV, value => `${value.toFixed(3)} eV`],
+    ['Endpoint energy difference', results.endpoint_delta_eV, value => `${value.toFixed(3)} eV`],
+    ['Attempt frequency (Vineyard)', results.vineyard_prefactor_Hz, value => `${value.toExponential(2)} Hz`],
+    ['Saddle imaginary mode', results.saddle_imaginary_frequency_THz, value => `${value.toFixed(2)} THz`],
+  ].filter(([, value]) => typeof value === 'number');
+  return <div className="job-live">
+    <div><small>{live.state === 'finished' ? 'Status' : 'Expected completion'}</small><strong>{when[0]}</strong>{when[1] && <p className="muted">{when[1]}</p>}</div>
+    {facts.length > 0 && <dl className="kv">{facts.map(([label, value, format]) => <div key={label}><dt>{label}</dt><dd>{format(value)}</dd></div>)}</dl>}
+    <ul className="job-runs">{live.stages.map(stage => {
+      const detail = [stage.job_id && `Slurm ${stage.job_id}`, stage.note,
+        stage.state === 'pending' && stage.start && `expected start: ${formatWhen(stage.start)}`,
+        typeof stage.steps === 'number' && `${stage.steps} ionic steps${stage.limit_steps ? ` (stops at ${stage.limit_steps} if not converged)` : ''}`,
+        stage.state === 'running' && stage.finish && `time limit ends ${formatWhen(stage.finish)}`].filter(Boolean).join(' · ');
+      return <li key={stage.key} className={'stage-' + stage.state}>
+        <span><strong>{stage.label}</strong> {RUN_STATE[stage.state]}</span>
+        {detail && <small>{detail}</small>}
+      </li>;
+    })}</ul>
+    <small className="muted">Checked {formatDate(live.checked)}</small>
+  </div>;
+}
+
+const CANCELLED = ['Cancelled', 'Its Slurm jobs were cancelled. The states below are from the last check before that.'];
+
+export function JobProgress({ live, cancelled }) {
+  if (live.stages) return <NebProgress live={live} cancelled={cancelled} />;
+  const [when, why] = cancelled ? CANCELLED : expected(live);
   return <div className="job-live">
     <div><small>Expected completion</small><strong>{when}</strong>{why && <p className="muted">{why}</p>}</div>
     <ul className="job-runs">{live.runs.map(run => {

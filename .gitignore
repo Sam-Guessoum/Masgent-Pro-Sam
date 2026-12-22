@@ -2,6 +2,8 @@
 *.DS_Store
 masgent_projects/
 private_memo.md
+# Private workflow code: the web server downloads it from its own repository (web/q_infinite.py).
+Q_Infinite/
 test*
 venv*
 manuscript*

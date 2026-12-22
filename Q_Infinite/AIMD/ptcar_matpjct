@@ -1,4 +1,0 @@
-#!/usr/bin/env bash
-set -euo pipefail
-Q_INFINITE_ROOT=${Q_INFINITE_ROOT:-/path/to/Q_Infinite}
-exec python3 "$Q_INFINITE_ROOT/common/potcar.py" "$@"

@@ -853,3 +853,25 @@ input[type=search]::-webkit-search-cancel-button { cursor: pointer; }
 .queue-table .calculation-table { text-align: left; }
 @media (max-width: 640px) { .job-runs li { grid-template-columns: 1fr auto; } .job-runs progress, .job-runs li small { grid-column: 1 / -1; } }
 .queue-runs .recent-title small { white-space: normal; }
+
+/* Cluster job actions, NEB stages and the results browser */
+.btn-danger-text { color: var(--danger); }
+.btn-danger-text:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.job-actions { align-items: center; }
+.files-title { margin: 0 0 .5rem; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.job-runs li.stage-complete strong, .job-runs li.stage-waiting strong { font-weight: 600; }
+.job-runs li.stage-waiting { color: var(--text-3); }
+.job-runs li[class^="stage-"] { grid-template-columns: 1fr; }
+.job-runs li[class^="stage-"] small { grid-column: 1; }
+.job-files h4 { margin: .2rem 0 .5rem; font-size: .9rem; }
+.figure-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: .6rem; }
+.figure-grid button { display: grid; gap: .3rem; width: 100%; padding: .4rem; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); cursor: pointer; text-align: left; color: inherit; }
+.figure-grid button:hover { border-color: var(--accent); }
+.figure-grid img { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #fff; border-radius: 6px; }
+.figure-grid span { font-size: .72rem; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-table td:first-child { word-break: break-all; }
+.file-table td:nth-child(2), .file-table td:nth-child(3) { white-space: nowrap; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.file-image { max-width: 100%; max-height: 75vh; display: block; margin: 0 auto; background: #fff; border-radius: 8px; }
+.file-text { max-height: 70vh; }
+.job-files .queue-table { max-height: 28rem; overflow: auto; }

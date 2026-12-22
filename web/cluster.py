@@ -1,7 +1,8 @@
 """Create AIMD jobs from the web form and submit them to the Slurm cluster over SSH.
 
 A job is a folder built from ``Q_Infinite``: the AIMD scripts, the shared ``common`` helpers they
-import, and the inputs written from the form. Submitting uploads that folder and runs
+import, and the inputs written from the form. Masgent does not ship that code: ``q_infinite`` reads the newest
+commit of its private repository, and each job records the commit it was built from. Submitting uploads that folder and runs
 ``AIMD.sh --cluster wpi`` on the login node, which prepares the supercell and calls ``sbatch``.
 
 Passwords are used once to open a connection and are never stored or logged. Each connection
@@ -9,13 +10,13 @@ belongs to the browser session that opened it, because the workspace password is
 """
 import io
 import json
+import mimetypes
 import os
 import posixpath
 import re
 import secrets
 import shlex
 import shutil
-import sys
 import threading
 import zipfile
 from collections import Counter
@@ -23,30 +24,44 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
+from urllib.parse import quote
 
 import paramiko
-from flask import abort, request, send_file, session
+from flask import abort, request, send_file, session, stream_with_context
 from paramiko.auth_strategy import AuthSource, AuthStrategy
 
-from cluster_queue import FIND_SLURM, QueueError, job_live, other_jobs, parse_probe, probe_script
+import cluster_env
+from cluster_queue import FIND_SLURM, QueueError, job_ids, job_live, neb_live, other_jobs, parse_probe, probe_script
+from q_infinite import QInfiniteError, Workflow, remove as remove_tree
 
-Q_INFINITE = Path(__file__).resolve().parent.parent / "Q_Infinite"
 PROFILE = "wpi"
-AIMD_FILES = ("AIMD.sh", "submit_aimd.sh", "launch_vasp.sh", "run_segment.slurm", "analysis.slurm",
-              "magnetic_screen.slurm", "select_magnetism.slurm", "ptcar_matpjct", "Ycell",
-              "prepare_aimd.py", "merge_xdatcar.py", "adopt_orphan.py", "AIMD.py")
-# Explicit list, so a private key stored under common/.secrets can never be packaged.
-COMMON_FILES = ("__init__.py", "mp_credentials.py", "cluster_profile.py", "cluster_profile_cli.py", "potcar.py",
-                "potcar_config.json", "vasp_audit.sh", "vasp.py", "vasp_provenance.py",
-                "vasp_parameter_sets.json", "workflow_parameter_sets.json")
+NEEDED = {"aimd": ("AIMD/AIMD.sh", "AIMD/submit_aimd.sh", "AIMD/prepare_aimd.py", "AIMD/workflow_config.json",
+                   "common/cluster_profiles.json"),
+          "neb": ("neb/neb_job.sh", "neb/transport_job.sh", "neb/neb_tools.py", "neb/neb_config.json",
+                  "common/cluster_profiles.json")}
+FOLDER = {"aimd": "AIMD", "neb": "neb"}
+# Every committed file of AIMD/ and common/ is sent, so new helpers arrive with an update. Left out: the sample
+# inputs the form replaces, files written on the cluster, and anything that could hold a credential.
+GENERATED = {"AIMD/CONTCAR", "AIMD/KPOINTS", "AIMD/POSCAR", "AIMD/workflow_config.json", "AIMD/active_cluster.env",
+             "common/cluster_profiles.json", "neb/POSCAR_ini", "neb/POSCAR_fin", "neb/POSCAR_bulk", "neb/neb_config.json"}
+# The neb folder also holds a finished example run (neb.completed among it), which would stop a new job at once:
+# only its top-level scripts and configuration are sent.
+NEB_FILE = re.compile(r"neb/(?:[^/]+\.(?:py|sh)|ptcar_matpjct|neb_config\.json)")
+PRIVATE = re.compile(r"(^|/)(\.secrets|\.env|mp_api_key(?!\.example$)[^/]*|[^/]*\.(key|pem))(/|$)", re.I)
 EXECUTABLE = {"Ycell", "ptcar_matpjct"}
 JOB_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,79}")
 IDLE_SECONDS = 30 * 60
-PREPARE_SECONDS = 15 * 60
+PREPARE_SECONDS = 30 * 60  # the first job also installs the Masgent Python environment
 MAX_LOG = 60_000
 QUEUE_SECONDS = 60  # time allowed for one queue request
 QUEUE_CACHE = 10  # seconds one answer is reused, so many open tabs do not load the login node
 MAX_WATCHED = 20
+DELETABLE = {"draft", "failed"}  # never reached Slurm
+RESULT_STATUSES = {"submitted", "unknown", "cancelled", "failed"}
+VIEW_BYTES = 2_000_000  # text shown in the page; the whole file can be downloaded
+MAX_FILES = 20_000
+# VASP restart and charge files: large, and rarely wanted on a laptop. "Download everything" includes them.
+BIG_FILES = ("WAVECAR", "WAVECAR.*", "CHG", "CHGCAR", "CHGCAR.*", "AECCAR*", "LOCPOT", "ELFCAR", "TMPCAR", "PROCAR")
 
 
 class FormError(ValueError):
@@ -54,23 +69,48 @@ class FormError(ValueError):
 
 
 # ------------------------------------------------------------------ the job
-def workflow_modules():
+def workflow_modules(workflow):
     """The workflow's own modules, so the page applies the same rules as the cluster."""
-    for path in (str(Q_INFINITE / "AIMD"), str(Q_INFINITE)):
-        if path not in sys.path:
-            sys.path.append(path)
-    import prepare_aimd
-    from common import potcar
-
-    return prepare_aimd, potcar
+    try:
+        return workflow.modules()
+    except QInfiniteError as exc:
+        raise FormError(str(exc)) from exc
 
 
 def read_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def cluster_defaults():
-    profile = read_json(Q_INFINITE / "common" / "cluster_profiles.json")["profiles"][PROFILE]
+def workflow_files(folder, kind="aimd"):
+    """The committed workflow and common files to upload, by bundle path."""
+    files = {}
+    for name in (FOLDER[kind], "common"):
+        if not (folder / name).is_dir():
+            continue
+        for path in sorted((folder / name).rglob("*")):
+            relative = path.relative_to(folder).as_posix()
+            parts = relative.split("/")
+            if (path.is_file() and relative not in GENERATED and "__pycache__" not in parts and "examples" not in parts
+                    and "tests" not in parts and not PRIVATE.search(relative) and path.name != ".gitignore"
+                    and not relative.endswith((".md", ".png")) and (name != "neb" or NEB_FILE.fullmatch(relative))):
+                files[relative] = path.read_bytes()
+    missing = [path for path in NEEDED[kind] if not (folder / path).is_file()]
+    if missing:
+        raise FormError(f"This Q_Infinite version has no {', '.join(missing)}, so Masgent cannot build the job.")
+    return files
+
+
+def version_of(folder):
+    """The Q_Infinite commit a job is built from, or the local folder when one is configured."""
+    try:
+        version = read_json(folder / "version.json")
+    except (OSError, ValueError):
+        return {"source": "local", "folder": str(folder)}
+    return {key: version.get(key) for key in ("commit", "short", "date", "subject")}
+
+
+def cluster_defaults(workflow):
+    profile = read_json(workflow.folder() / "common" / "cluster_profiles.json")["profiles"][PROFILE]
     resources = profile["workflows"]["AIMD"]["resources"]["default"]
     return {"partition": resources["partition"], "nodes": resources["nodes"], "ntasks": resources["ntasks"],
             "walltime": resources["time"], "memory": resources.get("mem", ""),
@@ -117,10 +157,10 @@ def poscar_text(structure):
     return "\n".join(rows) + "\n"
 
 
-def describe_structure(structure):
+def describe_structure(structure, workflow):
     from pymatgen.core import Element
 
-    _, potcar = workflow_modules()
+    _, _, potcar = workflow_modules(workflow)
     symbols, counts, _ = grouped_sites(structure)
     charges = {el: next(iter(Element(el).common_oxidation_states), 0) for el in symbols}
     return {"formula": structure.composition.reduced_formula, "sites": sum(counts), "elements": symbols,
@@ -179,10 +219,10 @@ def defect_sites(aimd, path, operations):
     return tables
 
 
-def build_job(form, structure):
+def build_job(form, structure, workflow):
     """Validate the form and return ``(files, summary)`` for one AIMD job."""
-    aimd, _ = workflow_modules()
-    info = describe_structure(structure)
+    code, aimd, _ = workflow_modules(workflow)
+    info = describe_structure(structure, workflow)
     counts = info["counts"]
     name = text(form, "name", "Job name", r"[A-Za-z0-9][A-Za-z0-9 ._+-]{0,59}")
 
@@ -227,7 +267,7 @@ def build_job(form, structure):
     constraint = text(form, "constraint", "Node constraint", r"[\w|&*\[\]().,-]{1,200}", required=False)
     account = text(form, "account", "Slurm account", r"[\w.-]{1,60}", required=False)
     module = text(form, "vasp_module", "VASP module", r"[\w./+-]{1,120}")
-    potcar_root = text(form, "potcar_root", "POTCAR library folder", r"(?:~/|/)[\w./+-]{1,300}")
+    potcar_root = text(form, "potcar_root", "POTCAR library folder", r"(?:~/|/)[\w./+-]{1,300}", required=False)
     remote_base = text(form, "remote_base", "Cluster folder", r"(?:~/|/)[\w./+-]{1,300}")
     if ".." in remote_base.split("/"):
         raise FormError("Cluster folder is not valid.")
@@ -239,7 +279,7 @@ def build_job(form, structure):
         if not re.fullmatch(element + r"(?:_[A-Za-z0-9_]{1,12}|\.\d{1,2})?", str(labels.get(element, ""))):
             raise FormError(f"Enter the POTCAR label for {element}, for example {element} or {element}_pv.")
 
-    config = read_json(Q_INFINITE / "AIMD" / "workflow_config.json")
+    config = read_json(code / "AIMD" / "workflow_config.json")
     config.update(system=name, temperatures=temperatures, supercell_atom_multiplier=multiplier, target_steps=steps,
                   equilibration_steps=equilibration, potim_fs=timestep, mobile_element=mobile,
                   mobile_charge=mobile_charge)
@@ -252,11 +292,11 @@ def build_job(form, structure):
     config["defect"] = ({"mode": "custom", "charge": charge, "operations": operations} if operations
                         else {"mode": "pristine", "charge": charge})
 
-    profile = read_json(Q_INFINITE / "common" / "cluster_profiles.json")["profiles"][PROFILE]
+    profile = read_json(code / "common" / "cluster_profiles.json")["profiles"][PROFILE]
     resources = {"partition": partition, "nodes": nodes, "ntasks": ntasks, "time": walltime}
     resources.update({key: value for key, value in (("mem", memory), ("constraint", constraint)) if value})
     utility = profile["workflows"]["AIMD"]["resources"]["utility"]
-    profile.update(vasp_module=module, potcar_root=potcar_root, account=account,
+    profile.update(vasp_module=module, potcar_root=potcar_root or cluster_env.POTCAR_PLACEHOLDER, account=account,
                    workflows={"AIMD": {"resources": {"default": resources, "utility": utility}}})
 
     contcar = poscar_text(structure)
@@ -296,19 +336,20 @@ def build_job(form, structure):
     if charge:
         warnings.append("NELECT for the cell charge is added on the cluster, where the POTCAR is read.")
 
-    files = {f"AIMD/{item}": (Q_INFINITE / "AIMD" / item).read_bytes() for item in AIMD_FILES}
-    files.update({f"common/{item}": (Q_INFINITE / "common" / item).read_bytes() for item in COMMON_FILES})
+    files = workflow_files(code)
     # A Windows checkout may hold CRLF line endings, which break bash on the cluster.
     files = {path: data if path.endswith("/Ycell") else data.replace(b"\r\n", b"\n") for path, data in files.items()}
     generated = {
         "AIMD/CONTCAR": contcar,
         "AIMD/KPOINTS": "Gamma-centred mesh\n0\nGamma\n" + " ".join(map(str, mesh)) + "\n0 0 0\n",
         "AIMD/workflow_config.json": json.dumps(config, indent=2) + "\n",
-        "AIMD/active_cluster.env": f"POTCAR_ROOT={potcar_root}\nPOTCAR_VARIANTS="
+        "AIMD/active_cluster.env": f"POTCAR_ROOT={potcar_root or cluster_env.POTCAR_PLACEHOLDER}\nPOTCAR_VARIANTS="
                                    + ",".join(f"{el}={labels[el]}" for el in elements) + "\n",
         "common/cluster_profiles.json": json.dumps({"schema_version": 1, "profiles": {PROFILE: profile}}, indent=2) + "\n",
-        "environment.sh": f"module load {shlex.quote(module)}\n" + setup.replace("\r\n", "\n").strip() + "\n",
+        "environment.sh": (f"export SBATCH_MEM_PER_NODE={shlex.quote(memory)}  # memory for each Slurm job\n" if memory else "")
+                          + f"module load {shlex.quote(module)}\n" + setup.replace("\r\n", "\n").strip() + "\n",
         "masgent_submit.sh": SUBMIT_SCRIPT,
+        cluster_env.POTCAR_LABELS: "".join(f"{labels[el]}\n" for el in elements),
     }
     files.update({path: content.encode() for path, content in generated.items()})
     summary = {
@@ -316,21 +357,24 @@ def build_job(form, structure):
         "steps": steps, "picoseconds": round(steps * timestep / 1000, 3), "mobile": f"{mobile} ({mobile_charge:+d})",
         "resources": {"partition": partition, "nodes": nodes, "ntasks": ntasks, "walltime": walltime, "memory": memory,
                       "constraint": constraint},
-        "potcars": [labels[el] for el in elements], "potcar_root": potcar_root, "warnings": warnings, "sites": sites,
+        "potcars": [labels[el] for el in elements], "potcar_root": potcar_root, "vasp_module": module, "warnings": warnings, "sites": sites,
+        "q_infinite": version_of(code),
         "preview": {"INCAR": incar, **{Path(path).name: generated[path] for path in (
             "AIMD/CONTCAR", "AIMD/KPOINTS", "AIMD/workflow_config.json", "environment.sh")}},
     }
     return name, remote_base, files, summary
 
 
-SUBMIT_SCRIPT = r"""#!/usr/bin/env bash
+PRELUDE = r"""#!/usr/bin/env bash
 # Generated by Masgent. Run on the cluster login node: bash masgent_submit.sh
 cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
 export Q_INFINITE_ROOT="$PWD"
+[[ -d AIMD ]] && mkdir -p AIMD/runs  # submit_aimd.sh searches this folder, and a missing one stops it under set -e
 if ! type module >/dev/null 2>&1; then source /etc/profile >/dev/null 2>&1; fi
 """ + FIND_SLURM + r"""
 find_slurm
 source ./environment.sh
+""" + cluster_env.FUNCTIONS + cluster_env.SUBMIT_STEPS + r"""
 
 # A VASP module can bring an old Slurm client that the controller rejects. Links to the working commands
 # then stay first in PATH, here and (through sbatch --export=ALL) in the jobs.
@@ -358,10 +402,34 @@ if [[ -z $current ]] || ! slurm_works "${current%/*}"; then
         done
         export LD_LIBRARY_PATH="$kept"
     fi
+    if [[ -x $Q_INFINITE_SLURM_BIN/srun ]]; then
+        # The jobs load the VASP module again and start VASP with the profile's launcher: name the working srun.
+        python3 - "$Q_INFINITE_SLURM_BIN/srun" <<'PY' || exit 1
+import json, sys
+path = "common/cluster_profiles.json"
+with open(path) as handle:
+    data = json.load(handle)
+for profile in data["profiles"].values():
+    if profile.get("launcher") and profile["launcher"][0] == "srun":
+        profile["launcher"][0] = sys.argv[1]
+with open(path, "w") as handle:
+    json.dump(data, handle, indent=2)
+PY
+    fi
     echo "Using $(sbatch --version 2>&1) from $slurm_bin instead of the Slurm loaded with the VASP module."
 fi
-exec bash AIMD/AIMD.sh --cluster wpi
 """
+
+
+def submit_script(command):
+    """The environment set-up every Masgent job script shares, then ``command``."""
+    return PRELUDE + command + "\n"
+
+
+SUBMIT_SCRIPT = submit_script("exec bash AIMD/AIMD.sh --cluster wpi")
+NEB_SUBMIT_SCRIPT = submit_script("cd neb && exec bash neb_job.sh --cluster wpi")
+NEB_TRANSPORT_SCRIPT = submit_script("cd neb && exec bash transport_job.sh --cluster wpi").replace(
+    "bash masgent_submit.sh", "bash masgent_transport.sh")
 
 
 class JobStore:
@@ -375,7 +443,7 @@ class JobStore:
 
     def create(self, name, remote_base, files, summary):
         self.prune_drafts()
-        slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "aimd"
+        slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or summary.get("workflow", "aimd")
         job_id = f"{slug}-{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
         folder = self.root / job_id
         for path, data in files.items():
@@ -383,7 +451,7 @@ class JobStore:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
         job = {"id": job_id, "name": name, "status": "draft", "created": datetime.now().astimezone().isoformat(),
-               "remote_base": remote_base, "summary": summary}
+               "remote_base": remote_base, "workflow": summary.get("workflow", "aimd"), "summary": summary}
         self.save(job)
         return job
 
@@ -422,6 +490,11 @@ class JobStore:
     def all(self):
         jobs = [self.get(path.parent.name) for path in self.root.glob("*/job.json")]
         return sorted(filter(None, jobs), key=lambda job: job["created"], reverse=True)
+
+    def delete(self, job_id):
+        with self.lock:
+            if JOB_ID.fullmatch(job_id) and job_id not in self.active:
+                remove_tree(self.root / job_id)
 
     def files(self, job_id):
         bundle = self.root / job_id / "bundle"
@@ -572,7 +645,24 @@ def run_remote(client, command, timeout):
     return None if status < 0 else status
 
 
-def read_command(client, script, timeout, limit=4_000_000):
+def list_remote_files(client, folder):
+    """Every file under a job folder: path, size and modification time."""
+    script = (f"cd {shlex.quote(folder)} || exit 3\nfind . -path ./slurm-bin -prune -o -type f -printf '%s\\t%T@\\t%P\\n' "
+              f"| head -n {MAX_FILES + 1}")
+    output = read_command(client, script, QUEUE_SECONDS, limit=8_000_000, what="list the job files")
+    files = []
+    for line in output.splitlines():
+        size, mtime, path = (line.split("\t", 2) + ["", ""])[:3]
+        if size.isdigit() and path:
+            try:
+                files.append({"path": path, "size": int(size), "modified": datetime.fromtimestamp(float(mtime)).astimezone().isoformat()})
+            except ValueError:
+                continue
+    truncated = len(files) > MAX_FILES
+    return {"folder": folder, "files": sorted(files[:MAX_FILES], key=lambda row: row["path"]), "truncated": truncated}
+
+
+def read_command(client, script, timeout, limit=4_000_000, what="list the queue"):
     """Run a read-only script in a login shell and return what it printed."""
     _, stdout, _ = client.exec_command("bash -l -c " + shlex.quote(script) + " 2>/dev/null </dev/null", timeout=timeout)
     channel, deadline, parts, size = stdout.channel, monotonic() + timeout, [], 0
@@ -581,9 +671,9 @@ def read_command(client, script, timeout, limit=4_000_000):
             parts.append(data)
             size += len(data)
             if size > limit or monotonic() > deadline:
-                raise QueueError("The cluster took too long to list the queue.")
+                raise QueueError(f"The cluster took too long to {what}.")
     except TimeoutError as exc:
-        raise QueueError("The cluster took too long to list the queue.") from exc
+        raise QueueError(f"The cluster took too long to {what}.") from exc
     finally:
         channel.close()
     return b"".join(parts).decode("utf-8", "replace")
@@ -596,11 +686,49 @@ def refresh_queue(item, store):
     marker = "@@" + secrets.token_hex(8)
     data = parse_probe(read_command(item.client, probe_script(marker, jobs), QUEUE_SECONDS), marker)
     for index, job in enumerate(jobs):
-        if job.get("array_job_id") or (index, "submission") in data["files"]:
+        if job.get("workflow") == "neb":
+            store.update(job["id"], live=neb_live(job, index, data))
+        elif job.get("array_job_id") or (index, "submission") in data["files"]:
             store.update(job["id"], live=job_live(job, index, data))
-    known = {str(value) for job in store.all() for source in (job, job.get("live") or {})
-             for value in (source.get("array_job_id"), source.get("analysis_job_id")) if value}
+    known = {value for job in store.all() for value in job_ids(job)}
     return other_jobs(data, known)
+
+
+def remote_folder(sftp, job):
+    base = job["remote_base"]
+    if base.startswith("~/"):
+        base = posixpath.join(sftp.normalize("."), base[2:])
+    return posixpath.join(base, job["id"])
+
+
+def read_remote_text(sftp, path):
+    try:
+        with sftp.open(path) as handle:
+            return handle.read(MAX_LOG * 4).decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def slurm_number(text):
+    match = re.search(r"\d+", text or "")
+    return match[0] if match else None
+
+
+def submission_ids(sftp, job, remote):
+    """``(ids, complete)`` from the files the workflow's submit script writes."""
+    if job.get("workflow") == "neb":
+        ids = {key: slurm_number(read_remote_text(sftp, posixpath.join(remote, "neb", path)))
+               for key, path in (("initial_job_id", "Initial/job.id"), ("final_job_id", "Final/job.id"),
+                                 ("neb_job_id", "neb.job.id"))}
+        ids = {key: value for key, value in ids.items() if value}
+        return ids, bool(ids.get("neb_job_id"))
+    try:
+        record = json.loads(read_remote_text(sftp, posixpath.join(remote, "AIMD/submission.json")))
+    except ValueError:
+        record = {}
+    ids = {key: str(record[key]) for key in ("array_job_id", "analysis_job_id") if record.get(key)}
+    # "pending" is the script's placeholder between its two sbatch calls.
+    return ids, ids.get("analysis_job_id", "pending") != "pending"
 
 
 def submit_job(client, store, job):
@@ -612,45 +740,34 @@ def submit_job(client, store, job):
     started = False
     try:
         with client.open_sftp() as sftp:
-            base = job["remote_base"]
-            if base.startswith("~/"):
-                base = posixpath.join(sftp.normalize("."), base[2:])
-            remote = posixpath.join(base, job["id"])
+            remote = remote_folder(sftp, job)
             stage(message="Uploading files…", remote_dir=remote)
-            folders = " ".join(shlex.quote(posixpath.join(remote, name)) for name in ("AIMD", "common"))
+            files = store.files(job["id"])
+            parents = sorted({posixpath.dirname(path) for path in files} - {""})
+            folders = " ".join(shlex.quote(posixpath.join(remote, name)) for name in parents)
             if run_remote(client, f"mkdir -p {folders}", 60) != 0:
                 stage(status="failed", message=f"Could not create {remote} on the cluster. Check the cluster folder.")
                 return
-            for path, source in store.files(job["id"]).items():
+            for path, source in files.items():
                 target = posixpath.join(remote, path)
                 sftp.put(str(source), target)
                 sftp.chmod(target, 0o755 if is_executable(path) else 0o644)
-            stage(message="Preparing the supercell and submitting to Slurm…")
+            stage(message="Preparing the inputs and submitting to Slurm…")
             script = f"cd {shlex.quote(remote)} && bash ./masgent_submit.sh > submit.log 2>&1 < /dev/null"
             started = True
             status = run_remote(client, "bash -l -c " + shlex.quote(script), PREPARE_SECONDS)
-
-            def read_remote(name):
-                try:
-                    with sftp.open(posixpath.join(remote, name)) as handle:
-                        return handle.read().decode("utf-8", "replace")
-                except OSError:
-                    return ""
-
-            stage(log=read_remote("submit.log")[-MAX_LOG:])
-            try:
-                record = json.loads(read_remote("AIMD/submission.json"))
-            except ValueError:
-                record = {}
-            ids = {key: record[key] for key in ("array_job_id", "analysis_job_id") if record.get(key)}
-            # "pending" is the script's placeholder between its two sbatch calls.
-            complete = ids.get("analysis_job_id", "pending") != "pending"
+            stage(log=read_remote_text(sftp, posixpath.join(remote, "submit.log"))[-MAX_LOG:])
+            found = re.search(r"^Using the POTCAR library in (/\S+)$", job["log"], re.M)
+            if found and not job["summary"].get("potcar_root"):
+                stage(summary={**job["summary"], "potcar_root": found[1]})
+            ids, complete = submission_ids(sftp, job, remote)
+            ids["slurm_ids"] = [value for key, value in ids.items() if key.endswith("job_id")]
             if status is None:
                 stage(status="unknown", message="Lost track of the submission. Check squeue on the cluster before trying again.", **ids)
             elif status == 0 and complete:
                 stage(status="submitted", message="", submitted=datetime.now().astimezone().isoformat(), **ids)
-            elif ids:
-                stage(status="unknown", message="The AIMD job was submitted, but a later step failed. See the log.", **ids)
+            elif ids["slurm_ids"]:
+                stage(status="unknown", message="Part of the job was submitted, but a later step failed. See the log.", **ids)
             else:
                 last = next((line for line in reversed(job["log"].splitlines()) if line.strip()), "No output was written.")
                 stage(status="failed", message=f"Nothing was submitted. {last[:500]}")
@@ -662,10 +779,90 @@ def submit_job(client, store, job):
             stage(status="failed", message=f"The upload failed and nothing was submitted. ({detail})")
 
 
+def start_transport(client, store, job):
+    """Submit the NEB job's frequency and transport stage. Returns an error message, or None."""
+    remote = job["remote_dir"]
+    script = f"cd {shlex.quote(remote)} && bash ./masgent_transport.sh > transport_submit.log 2>&1 < /dev/null"
+    status = run_remote(client, "bash -l -c " + shlex.quote(script), PREPARE_SECONDS)
+    with client.open_sftp() as sftp:
+        log = read_remote_text(sftp, posixpath.join(remote, "transport_submit.log"))[-MAX_LOG:]
+        transport = slurm_number(read_remote_text(sftp, posixpath.join(remote, "neb/HTST/transport.job.id")))
+    store.update(job["id"], log=(job.get("log") or "") + "\n\n--- Frequency and transport stage ---\n" + log)
+    if status == 0 and transport:
+        return None
+    last = next((line for line in reversed(log.splitlines()) if line.strip()), "No output was written.")
+    return f"The frequency and transport stage was not submitted. {last[:400]}"
+
+
+CANCEL_SCRIPT = r"""
+cd "$1" || { echo "The job folder no longer exists on the cluster."; exit 3; }
+ids=$2
+for f in neb/Initial/job.id neb/Final/job.id neb/Bulk/job.id neb/neb.job.id neb/HTST/Initial/job.id neb/HTST/Saddle/job.id \
+         neb/HTST/transport.job.id neb/Static/*/job.id neb/VacancyThermo/job.id; do
+    [[ -s $f ]] && ids+=" $(tr -dc '0-9' < "$f")"
+done
+if [[ -r AIMD/submission.json ]]; then
+    ids+=" $(grep -oE '"(array|analysis)_job_id": *"?[0-9]+' AIMD/submission.json | grep -oE '[0-9]+$' | tr '\n' ' ')"
+fi
+ids=$(tr ' ' '\n' <<< "$ids" | grep -E '^[0-9]+$' | sort -u | tr '\n' ' ')
+[[ -n ${ids// } ]] || { echo "No Slurm job IDs were found for this job."; exit 4; }
+if ! type module >/dev/null 2>&1; then source /etc/profile >/dev/null 2>&1; fi
+""" + FIND_SLURM + r"""
+find_slurm && { export PATH="$slurm_bin:$PATH"; [[ -n $slurm_conf ]] && export SLURM_CONF="$slurm_conf"; }
+echo "Cancelling Slurm jobs: $ids"
+scancel $ids 2>&1 | grep -v 'already completing or completed' | grep -vi 'invalid job id'
+date -Is > masgent.cancelled
+exit 0
+"""
+
+
+def prepare_cluster(cluster, token):
+    """Start the background set-up of the Masgent Python environment, so the first job need not wait for it."""
+    item = cluster.acquire(token)
+    if not item:
+        return
+    try:
+        with item.client.open_sftp() as sftp:
+            home = sftp.normalize(".")
+            folder = posixpath.join(home, ".masgent")
+            try:
+                sftp.mkdir(folder, 0o700)
+            except OSError:
+                pass  # it exists
+            with sftp.open(posixpath.join(folder, "prepare.sh"), "w") as handle:
+                handle.write(cluster_env.PREPARE)
+        run_remote(item.client, cluster_env.prepare_command(), 30)
+    except Exception:  # the status shows "unknown"; each job's submit script sets up the environment anyway
+        pass
+    finally:
+        cluster.release(item)
+
+
+def environment_status(client):
+    """What the background preparation found: Python, VASP modules and POTCAR libraries."""
+    with client.open_sftp() as sftp:
+        folder = posixpath.join(sftp.normalize("."), ".masgent")
+        status = read_remote_text(sftp, posixpath.join(folder, "status"))
+        potcars = read_remote_text(sftp, posixpath.join(folder, "potcars"))
+    return cluster_env.read_status(status, potcars)
+
+
+def cancel_job(client, job):
+    """Cancel every Slurm job of a submitted job. Returns ``(ok, output)``."""
+    known = " ".join(job_ids(job))
+    command = "bash -l -s -- " + shlex.quote(job["remote_dir"]) + " " + shlex.quote(known)
+    stdin, stdout, _ = client.exec_command(command, timeout=120)
+    stdin.write(CANCEL_SCRIPT)
+    stdin.channel.shutdown_write()
+    output = stdout.read(MAX_LOG).decode("utf-8", "replace")
+    return stdout.channel.recv_exit_status() == 0, output.strip()
+
+
 # -------------------------------------------------------------------- routes
 def register_cluster(app, storage, load_structure):
     """Add the cluster routes. Returns a function that closes the current browser's connection."""
-    store, cluster = JobStore(storage.root), Cluster()
+    store, cluster, workflow = JobStore(storage.root), Cluster(), Workflow(storage.root)
+    threading.Thread(target=workflow.check, daemon=True, name="q-infinite-first-check").start()
 
     def body():
         data = request.get_json(silent=True)
@@ -686,9 +883,15 @@ def register_cluster(app, storage, load_structure):
     def disconnect():
         cluster.disconnect(session.pop("cluster", None))
 
+    from cluster_neb import build_neb_job, describe_endpoints, neb_defaults  # it imports this module
+
     @app.get("/api/cluster")
     def cluster_state():
-        return {**state(), "defaults": cluster_defaults()}
+        try:
+            defaults = cluster_defaults(workflow)
+        except (QInfiniteError, OSError, ValueError, KeyError):
+            defaults = {}  # workflow.info() says why
+        return {**state(), "defaults": defaults, "workflow": workflow.info()}
 
     @app.post("/api/cluster/connect")
     def cluster_connect():
@@ -718,7 +921,20 @@ def register_cluster(app, storage, load_structure):
             return {"error": f"Could not reach {cluster.host}. Connect to the campus network or VPN, then try again."}, 502
         disconnect()
         session["cluster"] = token
+        threading.Thread(target=prepare_cluster, args=(cluster, token), daemon=True, name="cluster-prepare").start()
         return state()
+
+    @app.get("/api/cluster/environment")
+    def cluster_environment():
+        item = cluster.acquire(session.get("cluster"))
+        if not item:
+            return {"state": "disconnected"}
+        try:
+            return environment_status(item.client)
+        except Exception:  # a dropped connection can surface as many exception types
+            return {"state": "unknown"}
+        finally:
+            cluster.release(item)
 
     @app.post("/api/cluster/disconnect")
     def cluster_disconnect():
@@ -728,11 +944,18 @@ def register_cluster(app, storage, load_structure):
     @app.post("/api/cluster/aimd/inspect")
     def aimd_inspect():
         structure, error = load_structure(body().get("structure"))
-        return error or describe_structure(structure)
+        if error:
+            return error
+        try:
+            return describe_structure(structure, workflow)
+        except FormError as exc:
+            return {"error": str(exc)}, 503
 
-    def listed_jobs():
-        keys = ("id", "name", "status", "message", "created", "submitted", "username", "array_job_id", "analysis_job_id", "live")
-        return [{key: job.get(key) for key in keys} for job in store.all() if job["status"] != "draft"]
+    def listed_jobs(kind=None):
+        keys = ("id", "name", "status", "message", "created", "submitted", "username", "array_job_id", "analysis_job_id",
+                "slurm_ids", "live", "workflow", "remote_dir")
+        return [{key: job.get(key) for key in keys} | {"workflow": job.get("workflow", "aimd")} for job in store.all()
+                if job["status"] != "draft" and (kind is None or job.get("workflow", "aimd") == kind)]
 
     @app.get("/api/cluster/queue")
     def cluster_queue():
@@ -756,7 +979,11 @@ def register_cluster(app, storage, load_structure):
 
     @app.get("/api/cluster/aimd/jobs")
     def aimd_jobs():
-        return {"items": listed_jobs()}
+        return {"items": listed_jobs("aimd")}
+
+    @app.get("/api/cluster/neb/jobs")
+    def neb_jobs():
+        return {"items": listed_jobs("neb")}
 
     @app.post("/api/cluster/aimd/jobs")
     def aimd_create():
@@ -765,16 +992,60 @@ def register_cluster(app, storage, load_structure):
         if error:
             return error
         try:
-            return store.create(*build_job(form, structure)), 201
+            return store.create(*build_job(form, structure, workflow)), 201
         except FormError as exc:
             return {"error": str(exc)}, 400
 
+    def neb_structures(data):
+        """The initial, final and optional perfect structures, or an error response."""
+        found = []
+        for key, label in (("initial", "initial"), ("final", "final"), ("bulk", "perfect")):
+            if key == "bulk" and not data.get(key):
+                found.append(None)
+                continue
+            structure, error = load_structure(data.get(key))
+            if error:
+                return None, ({"error": f"Choose or upload the {label} structure."}, 400)
+            found.append(structure)
+        return found, None
+
+    @app.get("/api/cluster/neb")
+    def neb_state():
+        try:
+            defaults = neb_defaults(workflow)
+        except (QInfiniteError, OSError, ValueError, KeyError):
+            defaults = {}
+        return {**state(), "defaults": defaults, "workflow": workflow.info()}
+
+    @app.post("/api/cluster/neb/inspect")
+    def neb_inspect():
+        structures, error = neb_structures(body())
+        if error:
+            return error
+        try:
+            return describe_endpoints(*structures, workflow)
+        except FormError as exc:
+            return {"error": str(exc)}, 503
+
+    @app.post("/api/cluster/neb/jobs")
+    def neb_create():
+        form = body()
+        structures, error = neb_structures(form)
+        if error:
+            return error
+        try:
+            return store.create(*build_neb_job(form, *structures, workflow)), 201
+        except FormError as exc:
+            return {"error": str(exc)}, 400
+
+    @app.get("/api/cluster/jobs/<job_id>")
     @app.get("/api/cluster/aimd/jobs/<job_id>")
-    def aimd_job(job_id):
+    def cluster_job(job_id):
         return find(job_id)
 
+    @app.get("/api/cluster/jobs/<job_id>/archive")
     @app.get("/api/cluster/aimd/jobs/<job_id>/archive")
-    def aimd_archive(job_id):
+    def job_archive(job_id):
         find(job_id)
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -786,8 +1057,9 @@ def register_cluster(app, storage, load_structure):
         buffer.seek(0)
         return send_file(buffer, as_attachment=True, download_name=f"{job_id}.zip", mimetype="application/zip")
 
+    @app.post("/api/cluster/jobs/<job_id>/submit")
     @app.post("/api/cluster/aimd/jobs/<job_id>/submit")
-    def aimd_submit(job_id):
+    def job_submit(job_id):
         with store.lock:
             job = find(job_id)
             if job["status"] not in {"draft", "failed"}:
@@ -809,5 +1081,180 @@ def register_cluster(app, storage, load_structure):
 
         threading.Thread(target=work, name=f"submit-{job_id}", daemon=True).start()
         return store.get(job_id), 202
+
+    @app.post("/api/cluster/jobs/<job_id>/delete")
+    def job_delete(job_id):
+        """Remove a job that never reached Slurm, with its uploaded folder when this browser is connected."""
+        with store.lock:
+            job = find(job_id)
+            if job["status"] not in DELETABLE or job_ids(job) or job_id in store.active:
+                return {"error": "Only a job that was never submitted to Slurm can be deleted."}, 409
+            store.active.add(job_id)  # no submission can start while the folder is removed
+        note = ""
+        try:
+            remote = job.get("remote_dir")
+            if remote and posixpath.basename(remote) == job_id:
+                item = cluster.acquire(session.get("cluster"))
+                if item is None:
+                    note = f"Its folder on {cluster.host} ({remote}) was kept, because this browser is not connected."
+                else:
+                    try:
+                        if run_remote(item.client, "rm -rf -- " + shlex.quote(remote), 120) != 0:
+                            note = f"Its folder on {cluster.host} ({remote}) could not be removed."
+                    except (paramiko.SSHException, OSError, EOFError):
+                        note = f"Its folder on {cluster.host} ({remote}) could not be removed: the connection failed."
+                    finally:
+                        cluster.release(item)
+        finally:
+            store.active.discard(job_id)
+            store.delete(job_id)
+        return {"deleted": job_id, "note": note}
+
+    def connected_job(job_id, statuses):
+        """``(job, connection)`` for an action that runs on the cluster; aborts with a JSON error otherwise."""
+        job = find(job_id)
+        if job["status"] == "cancelled" and "cancelled" not in statuses:
+            abort(409, description="This job has already been cancelled.")
+        if job["status"] not in statuses or not job.get("remote_dir"):
+            abort(409, description="This job is not on the cluster.")
+        item = cluster.acquire(session.get("cluster"))
+        if item is None:
+            abort(409, description=f"Connect to {cluster.host} first.")
+        if job.get("username") and job["username"] != item.username:
+            cluster.release(item)
+            abort(409, description=f"This job was submitted by {job['username']}. Connect as that user.")
+        return job, item
+
+    @app.post("/api/cluster/jobs/<job_id>/cancel")
+    def job_cancel(job_id):
+        job, item = connected_job(job_id, {"submitted", "unknown"})
+        try:
+            ok, output = cancel_job(item.client, job)
+        except (paramiko.SSHException, OSError, EOFError):
+            return {"error": f"The connection to {cluster.host} failed. Check squeue before trying again."}, 502
+        finally:
+            item.queue_read = None
+            cluster.release(item)
+        if not ok:
+            return {"error": output or "Slurm did not cancel the job."}, 502
+        store.update(job_id, status="cancelled", cancelled=datetime.now().astimezone().isoformat(),
+                     message=f"Cancelled. {output.splitlines()[0] if output else ''}".strip(),
+                     log=(job.get("log") or "") + "\n\n--- Cancelled ---\n" + output)
+        return store.get(job_id)
+
+    @app.post("/api/cluster/jobs/<job_id>/transport")
+    def job_transport(job_id):
+        job, item = connected_job(job_id, {"submitted", "unknown"})
+        if job.get("workflow") != "neb":
+            cluster.release(item)
+            return {"error": "Only NEB jobs have a transport stage."}, 409
+        try:
+            error = start_transport(item.client, store, job)
+        except (paramiko.SSHException, OSError, EOFError):
+            error = f"The connection to {cluster.host} failed. Check squeue before trying again."
+        finally:
+            item.queue_read = None
+            cluster.release(item)
+        return ({"error": error}, 502) if error else store.get(job_id)
+
+    def remote_path(job, relative):
+        if (not isinstance(relative, str) or not relative or len(relative) > 1000 or "\x00" in relative
+                or "\\" in relative or relative.startswith("/")):
+            abort(400)
+        clean = posixpath.normpath(relative)
+        if clean == ".." or clean.startswith("../"):
+            abort(400)
+        return posixpath.join(job["remote_dir"], clean)
+
+    @app.get("/api/cluster/jobs/<job_id>/files")
+    def job_files(job_id):
+        job, item = connected_job(job_id, RESULT_STATUSES)
+        try:
+            return list_remote_files(item.client, job["remote_dir"])
+        except QueueError as exc:
+            return {"error": str(exc)}, 502
+        except (paramiko.SSHException, OSError, EOFError):
+            return {"error": f"The connection to {cluster.host} was interrupted."}, 502
+        finally:
+            cluster.release(item)
+
+    @app.get("/api/cluster/jobs/<job_id>/file")
+    def job_file(job_id):
+        """One result file: shown in the page (``view=1``, text up to VIEW_BYTES) or downloaded."""
+        job, item = connected_job(job_id, RESULT_STATUSES)
+        path = remote_path(job, request.args.get("path"))
+        view = request.args.get("view") == "1"
+        try:
+            sftp = item.client.open_sftp()
+            handle = sftp.open(path)
+            size = handle.stat().st_size
+        except OSError:
+            cluster.release(item)
+            return {"error": "That file is not on the cluster any more."}, 404
+        except (paramiko.SSHException, EOFError):
+            cluster.release(item)
+            return {"error": f"The connection to {cluster.host} was interrupted."}, 502
+        name = posixpath.basename(path)
+        kind = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        if view and not kind.startswith("image/") and kind != "application/pdf":
+            try:
+                data = handle.read(VIEW_BYTES)
+            finally:
+                handle.close(), sftp.close(), cluster.release(item)
+            if b"\x00" in data[:8192]:
+                return {"error": "This is a binary file. Download it to open it."}, 415
+            response = app.response_class(data, mimetype="text/plain")
+            response.headers["X-Masgent-Truncated"] = "1" if size > len(data) else "0"
+        else:
+            def chunks():
+                try:
+                    while block := handle.read(1 << 18):
+                        yield block
+                finally:
+                    handle.close(), sftp.close(), cluster.release(item)
+
+            safe = kind if kind.startswith("image/") or kind == "application/pdf" else "application/octet-stream"
+            response = app.response_class(stream_with_context(chunks()), mimetype=safe)
+            response.headers["Content-Length"] = str(size)
+            disposition = "inline" if view else "attachment"
+            response.headers["Content-Disposition"] = f"{disposition}; filename*=UTF-8''{quote(name)}"
+        response.headers["Content-Security-Policy"] = ("default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; "
+                                                       "frame-ancestors 'none'; sandbox")
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    @app.get("/api/cluster/jobs/<job_id>/results.tar.gz")
+    def job_results(job_id):
+        """Every file of the job folder in one archive, without the large VASP restart files unless ``all=1``."""
+        job, item = connected_job(job_id, RESULT_STATUSES)
+        skip = [] if request.args.get("all") == "1" else [f"--exclude={shlex.quote(name)}" for name in BIG_FILES]
+        folder, base = posixpath.split(job["remote_dir"].rstrip("/"))
+        command = f"tar -czf - -C {shlex.quote(folder)} {' '.join(skip)} --exclude=slurm-bin {shlex.quote(base)}"
+        try:
+            _, stdout, _ = item.client.exec_command(command, timeout=600)
+        except (paramiko.SSHException, OSError, EOFError):
+            cluster.release(item)
+            return {"error": f"The connection to {cluster.host} was interrupted."}, 502
+
+        def chunks():
+            try:
+                while block := stdout.channel.recv(1 << 18):
+                    yield block
+            finally:
+                stdout.channel.close()
+                cluster.release(item)
+
+        suffix = "" if skip else "-all"
+        response = app.response_class(stream_with_context(chunks()), mimetype="application/gzip")
+        response.headers["Content-Disposition"] = f"attachment; filename={job_id}-results{suffix}.tar.gz"
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    @app.errorhandler(409)
+    def conflict(error):
+        if request.path.startswith("/api/cluster/"):
+            return {"error": error.description}, 409
+        return error
 
     return disconnect

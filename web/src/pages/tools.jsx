@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api, encodeFile } from '../api.js';
 import { useWorkspace } from '../context.js';
 import { AimdPanel } from './aimd.jsx';
+import { NebPanel } from './neb.jsx';
 import { ApiKeyForm } from './apikey.jsx';
 import { DropZone, EmptyState, Icon, Markdown, groupIcons, navigate, runtimeLabels, useToast } from '../ui.jsx';
 
@@ -59,11 +60,14 @@ export function ToolsPage({ page, toolId }) {
 }
 
 const AIMD_TOOL = 'generate_vasp_workflow_of_aimd';
+// Tools whose page can also build a job and submit it to the cluster.
+const CLUSTER_PANELS = { [AIMD_TOOL]: AimdPanel, generate_vasp_workflow_of_neb: NebPanel };
 
 function ToolPanel({ tool }) {
   const [showHelp, setShowHelp] = useState(false);
   const [filesOnly, setFilesOnly] = useState(false);
-  const onCluster = tool.id === AIMD_TOOL && !filesOnly;
+  const ClusterPanel = CLUSTER_PANELS[tool.id];
+  const onCluster = Boolean(ClusterPanel) && !filesOnly;
   return <section className="tool-panel card slide-in" aria-labelledby="tool-title">
     <div className="tool-panel-head">
       <div>
@@ -75,7 +79,7 @@ function ToolPanel({ tool }) {
         {tool.cli && <span className="chip" title="Masgent CLI menu entry">CLI {tool.cli}</span>}
       </div>}
     </div>
-    {tool.id === AIMD_TOOL && !tool.local_unavailable && <div className="segmented" role="radiogroup" aria-label="Where to run">
+    {ClusterPanel && !tool.local_unavailable && <div className="segmented" role="radiogroup" aria-label="Where to run">
       <button type="button" role="radio" aria-checked={!filesOnly} onClick={() => setFilesOnly(false)}>Run on the cluster</button>
       <button type="button" role="radio" aria-checked={filesOnly} onClick={() => setFilesOnly(true)}>Generate VASP files only</button>
     </div>}
@@ -88,7 +92,7 @@ function ToolPanel({ tool }) {
     {tool.unavailable && tool.id === 'generate_vasp_poscar' ? <div className="card inset"><ApiKeyForm /></div> : null}
     {tool.unavailable && tool.id !== 'generate_vasp_poscar' ? <div className="alert alert-warning"><Icon name="alert" size={18} />
       <div><strong>This tool needs server setup.</strong><p>{tool.unavailable}</p><a href="#/system">Check system status</a></div></div> : null}
-    {onCluster ? <AimdPanel /> : !tool.unavailable && <ToolForm tool={tool} />}
+    {onCluster ? <ClusterPanel /> : !tool.unavailable && <ToolForm tool={tool} />}
   </section>;
 }
 

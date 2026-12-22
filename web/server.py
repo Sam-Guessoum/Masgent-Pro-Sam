@@ -37,6 +37,7 @@ from core.paths import UnsafePathError
 MLP_TOOL = "run_simulation_using_mlps"
 MLP_STEP_LIMIT = 2000
 AIMD_TOOL = "generate_vasp_workflow_of_aimd"
+CLUSTER_TOOLS = {AIMD_TOOL, "generate_vasp_workflow_of_neb"}
 MLP_PACKAGES = {"CHGNet": "chgnet", "SevenNet": "sevenn", "Orb-v3": "orb_models", "MatterSim": "mattersim"}
 TOOLS = (
     "convert_structure_format",
@@ -122,8 +123,8 @@ def create_app():
         return None
 
     def page_locked(tool):
-        """AIMD stays open without local POTCARs: its page can also submit to the cluster, which has its own."""
-        return None if tool == AIMD_TOOL else unavailable_reason(tool)
+        """AIMD and NEB stay open without local POTCARs: their pages can also submit to the cluster, which has its own."""
+        return None if tool in CLUSTER_TOOLS else unavailable_reason(tool)
 
     def field_options(field):
         if field.ui.kind == "csv":
@@ -169,9 +170,9 @@ def create_app():
     def protect_response(response):
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-        )
+        # A route may set a stricter policy (cluster result files are served sandboxed).
+        response.headers.setdefault("Content-Security-Policy",
+                                    "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         return response
 
     @app.get("/api/session")
