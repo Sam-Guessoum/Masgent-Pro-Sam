@@ -38,6 +38,7 @@ from core.paths import UnsafePathError
 MLP_TOOL = "run_simulation_using_mlps"
 MLP_STEP_LIMIT = 2000
 AIMD_TOOL = "generate_vasp_workflow_of_aimd"
+CLUSTER_TOOLS = {AIMD_TOOL, "generate_vasp_workflow_of_neb"}
 MLP_PACKAGES = {"CHGNet": "chgnet", "SevenNet": "sevenn", "Orb-v3": "orb_models", "MatterSim": "mattersim"}
 TOOLS = (
     "convert_structure_format",
@@ -63,6 +64,7 @@ TOOLS = (
     "analyze_vasp_workflow_of_elastic_constants",
     "analyze_vasp_workflow_of_aimd",
     "analyze_vasp_workflow_of_neb",
+    "run_vasp_workflow_of_dos_band",
     "analyze_vasp_workflow_of_dos_band",
     "analyze_features_for_machine_learning",
     "reduce_dimensions_for_machine_learning",
@@ -80,6 +82,35 @@ OPTIONAL_PACKAGES = {"torch": ("torch", "PyTorch"), "icet": ("icet", "icet"), "o
 EXAMPLE_FOLDER = "Masgent example outputs"
 ACTIVE_STATUSES = {"queued", "running"}
 RUN_ID = re.compile(r"[A-Za-z0-9_.-]{1,120}")
+
+
+_vasp_engine_cache = {"time": 0.0, "reason": None}
+
+
+def local_vasp_reason():
+    """Why the local VASP engine (Docker image) cannot run jobs, or '' when it can. Cached for a minute."""
+    import shutil
+    import subprocess
+
+    if monotonic() - _vasp_engine_cache["time"] < 60 and _vasp_engine_cache["reason"] is not None:
+        return _vasp_engine_cache["reason"]
+    image = os.environ.get("MASGENT_VASP_IMAGE", "masgent-vasp-py:6.2.1")
+    if not shutil.which("docker"):
+        reason = "No local VASP engine: Docker is not installed. Run RUN_ME.sh on your cluster instead."
+    else:
+        try:
+            probe = subprocess.run(["docker", "image", "inspect", image], capture_output=True, text=True, timeout=20,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if probe.returncode == 0:
+                reason = ""
+            elif "daemon" in probe.stderr.lower() or "pipe" in probe.stderr.lower():
+                reason = "Docker is not running. Start Docker Desktop to run VASP locally."
+            else:
+                reason = f"The local VASP image {image} is not built on this machine. Run RUN_ME.sh on your cluster instead."
+        except (OSError, subprocess.TimeoutExpired):
+            reason = "Docker is not responding. Start Docker Desktop to run VASP locally."
+    _vasp_engine_cache.update(time=monotonic(), reason=reason)
+    return reason
 
 
 def cluster_options():
@@ -149,6 +180,10 @@ def create_app():
         ui, _ = get_tool(tool)
         if tool == MLP_TOOL and not model_options:
             return "No ML-potential engine is installed. Deploy the Masgent server with CPU PyTorch and CHGNet enabled."
+        if tool == "run_vasp_workflow_of_dos_band":
+            reason = local_vasp_reason()
+            if reason:
+                return reason
         if tool == "generate_vasp_poscar" and not get_secret("MP_API_KEY"):
             return "Add your Materials Project API key to enable this tool."
         missing = [label for need, (package, label) in OPTIONAL_PACKAGES.items()
@@ -162,8 +197,8 @@ def create_app():
         return None
 
     def page_locked(tool):
-        """AIMD stays open without local POTCARs: its page can also submit to the cluster, which has its own."""
-        return None if tool == AIMD_TOOL else unavailable_reason(tool)
+        """AIMD and NEB stay open without local POTCARs: their pages can also submit to the cluster, which has its own."""
+        return None if tool in CLUSTER_TOOLS else unavailable_reason(tool)
 
     def field_options(field):
         if field.ui.kind == "csv":
@@ -218,9 +253,9 @@ def create_app():
     def protect_response(response):
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-        )
+        # A route may set a stricter policy (cluster result files are served sandboxed).
+        response.headers.setdefault("Content-Security-Policy",
+                                    "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         return response
 
     lifetime = app.config["PERMANENT_SESSION_LIFETIME"]
@@ -352,6 +387,14 @@ def create_app():
                 return {"error": f"Check {field.ui.label or field.name}."}, 400
         with ExitStack() as inputs:
             for name, value in params.items():
+                if isinstance(value, dict) and "run" in value:
+                    # The output folder of an earlier run (e.g. a generated workflow to run on local VASP).
+                    source = storage.get_run(value["run"]) if RUN_ID.fullmatch(value["run"]) else None
+                    if source is None or source.path.parent.name == ".trash" or source.status != "succeeded":
+                        return {"error": "The selected run is not available."}, 404
+                    folder = source.files_dir / "dos_band_calculations"
+                    params[name] = str(folder if folder.is_dir() else source.files_dir)
+                    continue
                 if isinstance(value, dict) and "upload" in value:
                     folder = Path(inputs.enter_context(TemporaryDirectory(dir=storage.root / "uploads")))
                     spec = next(field for field in fields_by_tool[tool] if field.name == name)
@@ -571,6 +614,36 @@ def create_app():
         except (ValueError, OSError, csv.Error):
             return {"error": "Could not read the calculation data."}, 422
 
+    @app.get("/api/runs/<run_id>/analysis")
+    def result_analysis(run_id):
+        """Written analysis of the DOS & band graphs of a run, computed from its result files."""
+        from masgent.utils import dos_band_analysis
+
+        run = find_run(run_id)
+        files_dir = run.files_dir.resolve()
+        gaps = sorted((p for p in run.output_files() if p.name == "band_gap.json" and not p.is_symlink()),
+                      key=lambda p: len(p.relative_to(run.files_dir).parts))
+        if not gaps:
+            return {"error": "This run has no DOS & band results to analyze."}, 404
+        base = gaps[0].parent
+        if not base.resolve().is_relative_to(files_dir):
+            abort(404)
+        try:
+            analysis = dos_band_analysis.analyze(base)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            return {"error": f"Could not analyze the graphs: {clean_paths(str(error))}"}, 422
+        prefix = base.relative_to(run.files_dir).as_posix()
+        prefix = "" if prefix == "." else prefix + "/"
+        for section in analysis["sections"]:
+            if section.get("figure"):
+                section["figure"] = prefix + section["figure"]
+            section["figures"] = [prefix + name for name in section.get("figures", [])]
+            if section.get("data_file"):
+                section["data_file"] = prefix + section["data_file"]
+        report = prefix + dos_band_analysis.ANALYSIS_MD
+        analysis["report_file"] = report if (base / dos_band_analysis.ANALYSIS_MD).is_file() else None
+        analysis["markdown"] = dos_band_analysis.to_markdown(analysis)
+        return analysis
     def search_bundled(query, symbols, cursor):
         from pymatgen.io.vasp import Poscar
 
@@ -920,6 +993,8 @@ def register_assistant(app, manager, storage):
 
 def validated_value(field, value, example_names, options, bounds):
     kind = field.ui.kind
+    if kind == "folder" and isinstance(value, dict) and isinstance(value.get("run"), str) and RUN_ID.fullmatch(value["run"]):
+        return {"run": value["run"]}
     if kind in {"structure", "folder", "csv"} and isinstance(value, dict):
         if isinstance(value.get("upload"), str) and isinstance(value.get("filename"), str):
             return value

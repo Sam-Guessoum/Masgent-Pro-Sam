@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { HeroLattice } from './heroLattice.jsx';
 import { api } from '../api.js';
 import { useWorkspace } from '../context.js';
-import { EmptyState, Icon, StatusBadge, formatDate, groupIcons, navigate } from '../ui.jsx';
+import { EmptyState, Icon, Stat, StatusBadge, formatDate, groupIcons, navigate } from '../ui.jsx';
 
 const groupBlurbs = {
   build: 'Convert file formats, change coordinate systems and generate supercells.',
@@ -46,23 +46,22 @@ export function Dashboard() {
       <Stat icon="clock" label="In progress" value={active} hint={active ? 'Running or queued' : 'Queue idle'} live={active > 0} onClick={() => navigate('jobs')} />
     </section>
 
-    <div className="dashboard-columns">
-      <section>
+    <section>
         <div className="section-head"><h2>Simulation toolkits</h2><a href="#/help" className="link-quiet">How it works <Icon name="chevron" size={14} /></a></div>
         <div className="tool-group-grid">
           {groups.map((group, i) => {
             const ready = group.tools.filter(tool => !tool.unavailable).length;
-            return <a key={group.page} href={'#/tools/' + group.page} className="group-card card interactive" style={{ '--delay': `${i * 45}ms` }}>
-              <span className={'group-icon tone-' + (i % 6)}><Icon name={groupIcons[group.page] || 'sparkle'} size={20} /></span>
+            return <a key={group.page} href={'#/tools/' + group.page} className={'group-card card interactive cat-' + (i % 7)} style={{ '--delay': `${i * 45}ms` }}>
+              <span className={'group-icon tone-' + (i % 7)}><Icon name={groupIcons[group.page] || 'sparkle'} size={20} /></span>
               <h3>{group.title}</h3>
               <p>{groupBlurbs[group.page] || `${group.tools.length} tools`}</p>
               <span className="group-meta">{ready} of {group.tools.length} available <Icon name="arrowRight" size={14} /></span>
             </a>;
           })}
         </div>
-      </section>
+    </section>
 
-      <aside className="stack">
+    <div className="dashboard-columns">
         <section className="card">
           <div className="section-head"><h2>Recent runs</h2><a href="#/results" className="link-quiet">View all</a></div>
           {runs.length ? <ul className="recent-list">
@@ -84,7 +83,6 @@ export function Dashboard() {
                 <Capability ok={system.assistant} label="AI assistant" detail={system.assistant ? 'Ready' : 'Requires pydantic-ai'} />
               </ul>}
         </section>
-      </aside>
     </div>
 
     <section className="card steps-card">
@@ -96,16 +94,6 @@ export function Dashboard() {
       </ol>
     </section>
   </div>;
-}
-
-function Stat({ icon, label, value, hint, onClick, live }) {
-  const Tag = onClick ? 'button' : 'div';
-  return <Tag className={'stat card' + (onClick ? ' interactive' : '')} onClick={onClick} type={onClick ? 'button' : undefined}>
-    <span className="stat-icon"><Icon name={icon} /></span>
-    <span className="stat-label">{label}{live && <span className="pulse-dot" />}</span>
-    <strong className="stat-value">{value}</strong>
-    <span className="stat-hint">{hint}</span>
-  </Tag>;
 }
 
 function Capability({ ok, label, detail }) {

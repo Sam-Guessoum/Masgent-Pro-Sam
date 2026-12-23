@@ -1473,7 +1473,8 @@ class ModelPredictionForAlCoCrFeNi(BaseModel):
 
 class GenerateVaspWorkflowOfDosBand(BaseModel):
     '''
-    Schema for generating a chained VASP workflow (relax -> SCF -> DOS -> band structure) based on given POSCAR
+    Schema for generating the DOS & band structure VASP workflow (Q_Infinite DOS_Band methodology): magnetic screening or
+    electronic probe, staged relaxation, SCF, DOS, band structure and BoltzTraP2 transport, based on given POSCAR
     '''
 
     poscar_path: str = Field(
@@ -1481,31 +1482,32 @@ class GenerateVaspWorkflowOfDosBand(BaseModel):
         description='Path to the POSCAR file. Defaults to "POSCAR" in current directory if not provided.'
     )
 
-    include_relaxation: bool = Field(
-        True,
-        description='Run a full ISIF=3 relaxation before the SCF. Set False only if the structure is already relaxed. Defaults to True.'
-    )
-
-    spin_mode: Literal['auto', 'non_spin_polarized', 'ferromagnetic'] = Field(
+    method: Literal['auto', 'pbe', 'pbeu', 'hse06'] = Field(
         'auto',
-        description='Spin treatment: "auto" uses spin polarization with Materials Project initial moments, "non_spin_polarized" uses ISPIN=1, "ferromagnetic" forces ISPIN=2 with parallel moments. Defaults to "auto".'
+        description='Exchange-correlation treatment: "auto" uses PBE+U when an element has a Materials Project U value and the structure contains O or F, otherwise PBE; "pbe", "pbeu" or "hse06" force one. Defaults to "auto".'
     )
 
-    use_hubbard_u: bool = Field(
+    relaxation_mode: Literal['bulk_robust', 'direct'] = Field(
+        'bulk_robust',
+        description='"bulk_robust" relaxes in stages (pre-SCF single point, ISIF=7 volume, ISIF=2 ions, ISIF=3 full cell); "direct" runs one ISIF=3 relaxation. Defaults to "bulk_robust".'
+    )
+
+    magnetic_screening: bool = Field(
         True,
-        description='Apply Materials Project PBE+U values where they are defined (oxides and fluorides of 3d metals and others). Defaults to True.'
+        description='For structures with magnetic elements, compare FM and AFM (alternating, layered along a, b, c) starting states and continue with the lowest-energy one. Defaults to True.'
     )
 
-    kpath_convention: Literal['setyawan_curtarolo', 'latimer_munro'] = Field(
-        'setyawan_curtarolo',
-        description='High-symmetry k-path convention for the band structure: "setyawan_curtarolo" converts the structure to its standard primitive cell and uses the familiar labels (Γ, X, L, ...); "latimer_munro" works directly on the given cell (use it for supercells, defect or magnetically ordered cells). Defaults to "setyawan_curtarolo".'
+    transport: bool = Field(
+        True,
+        description='Run BoltzTraP2 transport (conductivity and Seebeck coefficient vs temperature at -1e19, 0, +1e19 cm^-3) on the DOS-stage eigenvalues; the DOS stage then uses btp2_kppa and 1.5 x the SCF bands. Defaults to True.'
     )
 
-    relax_kppa: int = Field(1000, description='k-points per reciprocal atom for the relaxation. Defaults to 1000.')
-    scf_kppa: int = Field(3000, description='k-points per reciprocal atom for the self-consistent run. Defaults to 3000.')
-    dos_kppa: int = Field(8000, description='k-points per reciprocal atom for the dense non-self-consistent DOS run. Defaults to 8000.')
-    band_divisions: int = Field(40, description='k-points per high-symmetry segment of the band path. Defaults to 40.')
-    nedos: int = Field(3001, description='Number of DOS grid points (NEDOS). Defaults to 3001.')
+    kppa_relax: int = Field(1000, description='k-points per reciprocal atom for the relaxation stages. Defaults to 1000.')
+    kppa_scf: int = Field(5000, description='k-points per reciprocal atom for the self-consistent run. Defaults to 5000.')
+    kppa_dos: int = Field(8000, description='k-points per reciprocal atom for the DOS run when transport is off. Defaults to 8000.')
+    btp2_kppa: int = Field(12000, description='k-points per reciprocal atom for the merged DOS/transport run when transport is on. Defaults to 12000.')
+    band_points: int = Field(15, description='k-points per segment of the SeeK-path band path. Defaults to 15.')
+    nedos: int = Field(5000, description='Number of DOS grid points (NEDOS). Defaults to 5000.')
 
     @model_validator(mode='after')
     def validator(self):
@@ -1515,32 +1517,39 @@ class GenerateVaspWorkflowOfDosBand(BaseModel):
             _ = Structure.from_file(self.poscar_path)
         except Exception:
             raise ValueError(f'Invalid POSCAR file: {self.poscar_path}')
-        for name in ('relax_kppa', 'scf_kppa', 'dos_kppa'):
+        for name in ('kppa_relax', 'kppa_scf', 'kppa_dos', 'btp2_kppa'):
             if not 10 <= getattr(self, name) <= 200000:
                 raise ValueError(f'{name} must be between 10 and 200000.')
-        if self.scf_kppa > self.dos_kppa:
-            raise ValueError('dos_kppa must be at least scf_kppa: the DOS run needs a mesh as dense as the SCF one or denser.')
-        if not 5 <= self.band_divisions <= 200:
-            raise ValueError('band_divisions must be between 5 and 200.')
+        if not 2 <= self.band_points <= 200:
+            raise ValueError('band_points must be between 2 and 200.')
         if not 301 <= self.nedos <= 20001:
             raise ValueError('nedos must be between 301 and 20001.')
         return self
 
-class AnalyzeVaspWorkflowOfDosBand(BaseModel):
+class RunVaspWorkflowOfDosBand(BaseModel):
     '''
-    Schema for analyzing a finished DOS + band structure VASP workflow
+    Schema for running a generated DOS & band structure workflow on the local VASP engine (Docker)
     '''
 
-    dos_band_dir: str = Field(..., description='Path to the dos_band_calculations folder holding 03_dos and/or 04_band with vasprun.xml.')
-    energy_min: float = Field(-4.0, description='Lower edge of the plotted energy window relative to the Fermi level / VBM, in eV. Defaults to -4.')
-    energy_max: float = Field(4.0, description='Upper edge of the plotted energy window relative to the Fermi level / VBM, in eV. Defaults to 4.')
+    dos_band_dir: str = Field(..., description='Path to a generated dos_band_calculations folder (RUN_ME.sh, masgent_dos_band.py, POSCAR, POTCAR, stage INCARs).')
+    mpi_ranks: int = Field(8, ge=1, le=64, description='MPI ranks for VASP inside the container.')
 
     @model_validator(mode='after')
     def validator(self):
         if not os.path.isdir(self.dos_band_dir):
             raise ValueError(f'Folder not found: {self.dos_band_dir}')
-        if not self.energy_min < self.energy_max:
-            raise ValueError('energy_min must be below energy_max.')
-        if self.energy_max - self.energy_min > 60:
-            raise ValueError('The energy window may span at most 60 eV.')
+        return self
+
+
+class AnalyzeVaspWorkflowOfDosBand(BaseModel):
+    '''
+    Schema for analyzing a finished DOS & band structure VASP workflow
+    '''
+
+    dos_band_dir: str = Field(..., description='Path to the finished dos_band_calculations folder (02_scf, 03_dos and 04_band with their outputs; 05_btp2 when transport ran).')
+
+    @model_validator(mode='after')
+    def validator(self):
+        if not os.path.isdir(self.dos_band_dir):
+            raise ValueError(f'Folder not found: {self.dos_band_dir}')
         return self

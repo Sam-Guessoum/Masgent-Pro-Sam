@@ -383,14 +383,12 @@ export function CrystalPreview({ endpoint, api, onError }) {
           <i className="swatch" style={{ background: atomColor(symbol) }} />{symbol} · {elements[symbol]?.name || symbol} <small>×{count}</small>
         </span>)}
       </div>
-      {stats?.truncated && <p className="muted small">Large structure: only the first atoms are drawn in the viewer.</p>}
       <dl className="crystal-metrics">
         <div><dt>Sites</dt><dd>{structure.sites.length}</dd></div>
         <div><dt>a / b / c (Å)</dt><dd>{structure.lengths.map(n => n.toFixed(3)).join(' / ')}</dd></div>
         <div><dt>α / β / γ (°)</dt><dd>{structure.angles.map(n => n.toFixed(2)).join(' / ')}</dd></div>
         <div><dt>Volume (Å³)</dt><dd>{volume.toFixed(2)}</dd></div>
         <div><dt>Density (atoms/Å³)</dt><dd>{volume ? (structure.sites.length / volume).toFixed(4) : '—'}</dd></div>
-        {stats && <div><dt>Bonds drawn</dt><dd>{stats.bonds}</dd></div>}
       </dl>
     </>}
   </section>;

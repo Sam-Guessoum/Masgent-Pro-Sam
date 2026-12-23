@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, encodePath } from '../api.js';
 import { useWorkspace } from '../context.js';
 import { CalculationResults } from '../results.jsx';
+import { GraphAnalysis, hasGraphAnalysis } from '../analysis.jsx';
 import { CrystalPreview } from '../materials.jsx';
 import { EmptyState, Icon, Skeleton, StatusBadge, formatDate, formatDuration, navigate, runEstimate, useInterval, useToast } from '../ui.jsx';
 import { prefillTool } from './tools.jsx';
@@ -60,7 +61,7 @@ export function Library({ runId }) {
           {list.map((run, i) => <li key={run.run_id} style={{ '--delay': `${Math.min(i, 12) * 25}ms` }}>
             <a className="run-row" href={'#/results/' + encodeURIComponent(run.run_id)} aria-current={run.run_id === runId ? 'true' : undefined}>
               <span className="run-row-main">
-                <strong>{run.starred && <Icon name="star" size={13} className="star-on" />} {run.label || run.tool_title}</strong>
+                <strong title={run.label || run.tool_title}>{run.starred && <Icon name="star" size={13} className="star-on" />}<span className="run-row-name">{run.label || run.tool_title}</span></strong>
                 <small>{run.label ? run.tool_title + ' · ' : ''}{formatDate(run.created)}{run.duration_s != null ? ' · ' + formatDuration(run.duration_s) : ''}</small>
               </span>
               <StatusBadge status={run.status} />
@@ -102,9 +103,21 @@ export function RunDetail({ runId, onChanged }) {
   if (!run) return <section className="card run-detail"><Skeleton lines={6} /></section>;
 
   const tool = catalog.tools.find(item => item.id === run.tool);
+  const showAnalysis = !isActive(run.status) && hasGraphAnalysis(run);
   const act = async (path, body, message) => {
     try { await api(`/runs/${encodeURIComponent(runId)}/${path}`, body); if (message) toast(message, { tone: 'success' }); await load(); onChanged(); }
     catch (error) { reportError(error); }
+  };
+  const vaspTool = catalog.tools.find(item => item.id === 'run_vasp_workflow_of_dos_band');
+  const canRunVasp = run.tool === 'generate_vasp_workflow_of_dos_band' && run.status === 'succeeded' && !run.trashed && vaspTool;
+  const runVasp = async () => {
+    try {
+      const data = await api('/runs', { tool: vaspTool.id, label: `${run.label || run.title} · local VASP`,
+        params: { dos_band_dir: { run: run.run_id }, mpi_ranks: 8 } });
+      toast('VASP run started. Progress is in its Log tab; the graphs and Analysis appear when it finishes.', { tone: 'success' });
+      onChanged();
+      navigate('results', data.run_id);
+    } catch (error) { reportError(error); }
   };
   const rerun = () => {
     if (!tool) return;
@@ -139,6 +152,9 @@ export function RunDetail({ runId, onChanged }) {
     <div className="action-bar">
       {isActive(run.status) && <button className="btn btn-danger btn-sm" onClick={() => act('cancel', {}, 'Cancellation requested.')}><Icon name="stop" size={14} /> Cancel</button>}
       {!isActive(run.status) && !run.trashed && tool && run.params && <button className="btn btn-ghost btn-sm" onClick={rerun} disabled={Boolean(tool.unavailable)}><Icon name="refresh" size={14} /> Run again</button>}
+      {canRunVasp && <button className="btn btn-primary btn-sm" onClick={runVasp} disabled={Boolean(vaspTool.unavailable)}
+        title={vaspTool.unavailable || 'Run this workflow with the VASP engine on this machine, then analyze it'}>
+        <Icon name="play" size={14} /> Run on local VASP</button>}
       {!isActive(run.status) && <a className="btn btn-ghost btn-sm" href={`./api/runs/${encodeURIComponent(runId)}/archive`}><Icon name="download" size={14} /> Download ZIP</a>}
       {!isActive(run.status) && !run.trashed && <button className="btn btn-ghost btn-sm danger-text" onClick={async () => {
         await act('trash', {}, 'Moved to trash.'); navigate('results');
@@ -147,7 +163,8 @@ export function RunDetail({ runId, onChanged }) {
     </div>
 
     <div className="tabs" role="tablist">
-      {[['results', 'Results'], ['files', `Files (${run.files.length})`], ['log', 'Log'], ['details', 'Details']].map(([id, label]) =>
+      {[['results', 'Results'], ['files', `Files (${run.files.length})`], ['log', 'Log'], ['details', 'Details'],
+        ...(showAnalysis ? [['analysis', 'Analysis']] : [])].map(([id, label]) =>
         <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>{label}</button>)}
     </div>
     <div className="tab-panel" key={tab}>
@@ -155,6 +172,7 @@ export function RunDetail({ runId, onChanged }) {
       {tab === 'files' && <FileList run={run} />}
       {tab === 'log' && <RunLog runId={runId} live={isActive(run.status)} />}
       {tab === 'details' && <Details run={run} save={notes => act('meta', { notes }, 'Notes saved.')} />}
+      {tab === 'analysis' && showAnalysis && <GraphAnalysis run={run} api={api} onError={reportError} />}
     </div>
   </section>;
 }

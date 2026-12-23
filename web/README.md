@@ -28,9 +28,27 @@ Choose **All sources** in the catalog list to search the bundled crystals, Mater
 
 Searching an element, by typing its symbol or selecting it in the periodic table, lists materials that contain it. Each catalog is read in order of element count, pure elements first, up to 200 records per element count. A search reads 100 records per catalog. **Load more records** raises this in steps to 500. Crystals with more than 200 sites, or with unreadable geometry, are listed without being compared. Without `MP_API_KEY` the search covers the other catalogs. Record IDs are looked up only in the catalog they belong to.
 
-## AIMD jobs on the cluster
+## AIMD and NEB jobs on the cluster
 
-**DFT workflows → AIMD: generate** builds an AIMD job from a form, shows its files for review, then uploads it to the WPI Turing cluster and submits it to Slurm. It uses the scripts in `Q_Infinite/AIMD` and `Q_Infinite/common`; defaults come from the `wpi` profile in `Q_Infinite/common/cluster_profiles.json`. POTCARs are read from a library folder on the cluster, so none is needed on this server.
+For hosted deployments, configure `MASGENT_Q_INFINITE_TOKEN` as a server secret with read access to the private workflow repository. Check the workflow revision before submitting a job.
+
+**DFT workflows → AIMD: generate** builds an AIMD job from a form, shows its files for review, then uploads it to the WPI Turing cluster and submits it to Slurm. It uses the `AIMD` and `common` folders of the private [Q_Infinite](https://github.com/Songgy25/Q_Infinite) repository, which is not part of Masgent. Defaults come from the `wpi` profile in its `common/cluster_profiles.json`. POTCARs are read from a library folder on the cluster, so none is needed on this server.
+
+Nothing has to be installed or typed on the cluster. When a browser connects, Masgent starts a background set-up there, and each job's submit script repeats it:
+
+- **Python.** A virtual environment in `~/.masgent/env` with NumPy, SciPy, Matplotlib, spglib, ASE and pymatgen, made from the newest Python 3 on the login node, or from a `python` module when that one is older than 3.10. Jobs inherit it. It is created once (a few minutes) and packages are only ever added. The login node needs to reach pypi.org.
+- **POTCARs.** Leave the POTCAR library folder empty and the submit script uses the first PBE library (checked by the `PAW_PBE` header) under `$VASP_PP_PATH`, `PMG_VASP_PSP_DIR`, your home or `/scratch/$USER` that has every POTCAR the job needs.
+- **VASP module.** The job page warns when the chosen module is not among the cluster's `vasp` modules.
+
+**Extra setup commands** remain for unusual sites; most jobs leave them empty.
+
+The server downloads Q_Infinite itself and keeps it up to date. It keeps a sparse clone of the workflow folders in `<data>/q_infinite`, checks the branch for a new commit every 2 minutes while the AIMD page is in use, and builds each new job from the newest commit. The page shows that commit, and each job records it. A job already created keeps the files it was built with. If GitHub cannot be reached, new jobs use the last downloaded commit and the page says so.
+
+The server needs `git` and read access to the repository. Locally, the git login of the account running the server is used: if `git clone` of the repository works in a terminal, nothing else is needed. In Docker or on a host, set `MASGENT_Q_INFINITE_TOKEN` to a read-only token (on GitHub, a fine-grained token for that one repository with *Contents: read*). It is passed to git in the environment and never written to disk.
+
+**DFT workflows → NEB: generate** works the same way with the Q_Infinite `neb` scripts. The form takes the initial and final structures (and optionally the perfect cell), checks them with the workflow's own endpoint check, and runs `neb_job.sh --cluster wpi`: both endpoint relaxations, then the CI-NEB band. When the band has converged the frequency and transport stage starts by itself, or from **Start frequency and transport stage** on the job page. Only the top-level scripts and `neb_config.json` of the `neb` folder are sent, not its committed example run.
+
+On the job page, **Delete** removes a job that never reached Slurm (draft or not submitted), and its uploaded folder on the cluster when connected. **Kill job** runs `scancel` on every Slurm job of a submitted job, including the NEB stages and the AIMD analysis. **Results and files on the cluster** lists the job folder while connected: figures are shown inline, text files open in the page (the first 2 MB), and any file can be downloaded. **Download results** is a `.tar.gz` of the folder without WAVECAR, CHGCAR and the other large restart files; **Everything** includes them. Result files stay on the cluster; they are read when viewed, not copied to this server.
 
 Each user connects with their own cluster username and password. The password is used once and not stored. The connection belongs to that browser session and closes on sign-out or after 30 idle minutes (an open job queue page counts as use). The server must be able to reach the cluster (campus network or VPN) and must already trust its host key: run `ssh turing.wpi.edu` once on the server, or point `MASGENT_HPC_KNOWN_HOSTS` at a `known_hosts` file.
 
@@ -41,8 +59,12 @@ Each user connects with their own cluster username and password. The password is
 | `MASGENT_HPC_HOST` | `turing.wpi.edu` |
 | `MASGENT_HPC_PORT` | `22` |
 | `MASGENT_HPC_KNOWN_HOSTS` | Optional extra `known_hosts` file, needed in Docker |
+| `MASGENT_Q_INFINITE_REPO` | `https://github.com/Songgy25/Q_Infinite.git` |
+| `MASGENT_Q_INFINITE_BRANCH` | `main` |
+| `MASGENT_Q_INFINITE_TOKEN` | Read-only access token, needed in Docker |
+| `MASGENT_Q_INFINITE_DIR` | Optional local Q_Infinite folder, used as it is with no updates, to try changes before pushing them |
 
-If the VASP module also loads another Slurm version, as on Turing, the job uses the first Slurm client it finds that the cluster's controller accepts. It looks in the login shell, the usual install folders, an interactive shell and the `slurm` modules.
+If the VASP module also loads another Slurm version, as on Turing, the job uses the first Slurm client it finds that the cluster's controller accepts. It looks in the login shell, the usual install folders, an interactive shell and the `slurm` modules. VASP is then started with that client's `srun`. Masgent does this in its own submission script and the job's copy of the cluster profile, so the Q_Infinite scripts are used unchanged. A memory request is passed to every Slurm job of the workflow through `SBATCH_MEM_PER_NODE`.
 
 ## Materials Project and ML potentials
 

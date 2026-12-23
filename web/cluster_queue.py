@@ -1,4 +1,4 @@
-"""Read the Slurm queue and estimate when AIMD jobs will finish.
+"""Read the Slurm queue and estimate when AIMD and NEB jobs will finish.
 
 ``probe_script`` is the one read-only shell script run on the cluster; everything else turns its
 output into plain data. Finish times come from the measured time per MD step. Slurm itself only
@@ -66,10 +66,37 @@ class QueueError(Exception):
 
 
 # -------------------------------------------------------------- asking the cluster
+# Stages of an NEB job: (key, label). Their Slurm IDs and completion markers are files in the job's neb folder.
+NEB_STAGES = (("Initial", "Initial endpoint relaxation"), ("Final", "Final endpoint relaxation"),
+              ("Bulk", "Perfect cell relaxation"), ("neb", "CI-NEB band"), ("htst-Initial", "Frequencies at the initial state"),
+              ("htst-Saddle", "Frequencies at the saddle"), ("transport", "Transport analysis"))
+NEB_PROBE = r"""
+idf() { [ -s "$2" ] || return 0; local v; v=$(tr -dc '0-9' < "$2" | head -c 20); [ -n "$v" ] && { echo "$m id $1 $v"; acct+="$v,"; }; return 0; }
+mark() { [ -e "$2" ] && echo "$m done $1"; return 0; }
+ionic() { [ -r "$2" ] && echo "$m ionic $1 $(stat -c %Y "$2") $(grep -c ' F= ' "$2")"; return 0; }
+nebjob() {
+    local d="$2/neb" s
+    for s in Initial Final Bulk; do idf "$1 $s" "$d/$s/job.id"; mark "$1 $s" "$d/$s/endpoint.completed"; ionic "$1 $s" "$d/$s/OSZICAR"; done
+    idf "$1 neb" "$d/neb.job.id"; mark "$1 neb" "$d/neb.completed"; ionic "$1 neb" "$d/01/OSZICAR"
+    for s in Initial Saddle; do idf "$1 htst-$s" "$d/HTST/$s/job.id"; mark "$1 htst-$s" "$d/HTST/$s/frequency.completed"; done
+    idf "$1 transport" "$d/HTST/transport.job.id"; mark "$1 transport" "$d/transport.completed"
+    show "$1 neb-summary" "$d/neb_summary.json"; show "$1 transport-summary" "$d/transport_summary.json"
+}
+"""
+
+
+def job_ids(job):
+    """Every Slurm ID Masgent knows for a job, as strings."""
+    values = [job.get(key) for key in ("array_job_id", "analysis_job_id")]
+    values += [(job.get("live") or {}).get(key) for key in ("array_job_id", "analysis_job_id")]
+    values += list(job.get("slurm_ids") or [])
+    values += [stage.get("job_id") for stage in (job.get("live") or {}).get("stages", [])]
+    return list(dict.fromkeys(str(value) for value in values if re.fullmatch(r"\d+", str(value or ""))))
+
+
 def probe_script(marker, jobs):
     """Shell script that prints the user's queue and the progress files of ``jobs``."""
-    ids = [job[key] for job in jobs for key in ("array_job_id", "analysis_job_id")
-           if re.fullmatch(r"\d+", str(job.get(key)))]
+    ids = [value for job in jobs if job.get("workflow", "aimd") == "aimd" for value in job_ids(job)]
     lines = [
         "export LC_ALL=C SLURM_TIME_FORMAT=standard",
         "type module >/dev/null 2>&1 || source /etc/profile",
@@ -82,10 +109,12 @@ def probe_script(marker, jobs):
         'steps() { [ -r "$2" ] && echo "$m steps $1 $(stat -c %Y "$2") $(grep -c "T= .*E=" "$2")"; }',
         'job() { show "$1 submission" "$2/AIMD/submission.json"; for r in "$2"/AIMD/runs/T*; do n=${r##*/}; '
         'show "$1 $n" "$r/state.json"; steps "$1 $n" "$r/OSZICAR"; done; }',
+        NEB_PROBE,
+        f"acct={shlex.quote(''.join(value + ',' for value in ids))}",
     ]
-    if ids:
-        lines.append(f'echo "$m accounting"; sacct -n -P -X -j {",".join(ids)} -o JobID,State 2>/dev/null')
-    lines += [f"job {index} {shlex.quote(job['remote_dir'])}" for index, job in enumerate(jobs)]
+    lines += [f"{'nebjob' if job.get('workflow') == 'neb' else 'job'} {index} {shlex.quote(job['remote_dir'])}"
+              for index, job in enumerate(jobs)]
+    lines.append('[ -n "$acct" ] && { echo "$m accounting"; sacct -n -P -X -j "${acct%,}" -o JobID,State 2>/dev/null; }')
     return "\n".join([*lines, 'echo "$m end"'])
 
 
@@ -106,7 +135,7 @@ def parse_probe(output, marker):
             sections.append((line[len(marker) + 1:].split(), []))
         elif sections:
             sections[-1][1].append(line)
-    data = {"now": None, "queue": {}, "accounting": {}, "files": {}, "steps": {}}
+    data = {"now": None, "queue": {}, "accounting": {}, "files": {}, "steps": {}, "ids": {}, "done": set(), "ionic": {}}
     status, queue_lines = None, []
     zone = timezone.utc
     for head, lines in sections:
@@ -135,6 +164,12 @@ def parse_probe(output, marker):
                 data["files"][int(rest[0]), rest[1]] = (content, int(rest[2]))
         elif kind == "steps" and len(rest) == 4 and rest[2].isdigit() and rest[3].isdigit():
             data["steps"][int(rest[0]), rest[1]] = (int(rest[3]), int(rest[2]))
+        elif kind == "id" and len(rest) == 3 and rest[0].isdigit() and rest[2].isdigit():
+            data["ids"][int(rest[0]), rest[1]] = rest[2]
+        elif kind == "done" and len(rest) == 2 and rest[0].isdigit():
+            data["done"].add((int(rest[0]), rest[1]))
+        elif kind == "ionic" and len(rest) == 4 and rest[0].isdigit() and rest[2].isdigit() and rest[3].isdigit():
+            data["ionic"][int(rest[0]), rest[1]] = (int(rest[3]), int(rest[2]))
     if data["now"] is None or status is None or not sections or sections[-1][0] != ["end"]:
         raise QueueError("The cluster did not answer the queue request completely.")
     if status != "0":
@@ -280,3 +315,66 @@ def other_jobs(data, known):
                      "start": iso(row["start"]), "reason": explain(row["reason"]),
                      "limit_end": iso(begin + left) if begin and left is not None else None}
     return list(rows.values())[:200]
+
+
+def neb_live(job, job_index, data):
+    """Progress of one NEB job: each stage's Slurm state, and the barrier once the band has converged."""
+    summary, now = job["summary"], data["now"]
+    limits = {"Initial": summary.get("endpoint_nsw"), "Final": summary.get("endpoint_nsw"),
+              "Bulk": summary.get("endpoint_nsw"), "neb": summary.get("neb_nsw")}
+    stages = []
+    for key, label in NEB_STAGES:
+        if key == "Bulk" and not summary.get("bulk"):
+            continue
+        job_id = data["ids"].get((job_index, key))
+        row = data["queue"].get(job_id) if job_id else None
+        ended = data["accounting"].get(job_id) if job_id else None
+        steps, _ = data["ionic"].get((job_index, key), (None, None))
+        stage = {"key": key, "label": label, "job_id": job_id, "steps": steps, "limit_steps": limits.get(key),
+                 "note": "", "finish": None, "start": None}
+        if (job_index, key) in data["done"]:
+            stage["state"] = "complete"
+        elif row and row["state"] in IN_PROGRESS:
+            stage["state"] = "running"
+            if row["left"] is not None:
+                stage["finish"] = iso(now + row["left"])
+        elif row:
+            stage.update(state="pending", note=explain(row["reason"]), start=iso(row["start"]))
+            if row["start"] and row["limit"]:
+                stage["finish"] = iso(max(row["start"], now) + row["limit"])
+        elif job_id and ended in {None, "COMPLETED"}:
+            stage.update(state="stopped", note="It ended before converging. Rerun the stage to continue from its last structure."
+                         if ended else "It is no longer in the Slurm queue.")
+        elif job_id:
+            stage.update(state="failed", note=f"Slurm ended it: {ended.lower().replace('_', ' ')}.")
+        else:
+            stage["state"] = "waiting"
+        stages.append(stage)
+
+    by_key = {stage["key"]: stage for stage in stages}
+    states = {stage["state"] for stage in stages}
+    note = ""
+    if by_key["transport"]["state"] == "complete":
+        state = "finished"
+    elif "running" in states:
+        state = "running"
+    elif "pending" in states:
+        state = "pending"
+    elif states & {"failed", "stopped"}:
+        state, note = "failed", "A stage did not finish. Its note says why."
+    elif by_key["neb"]["state"] == "complete":
+        state, note = "paused", "The NEB band has converged. Start the frequency and transport stage to get the rates."
+    else:
+        state = "pending"
+    current = next((stage for stage in stages if stage["state"] in {"running", "pending"}), None)
+    results = {}
+    neb_summary, _ = data["files"].get((job_index, "neb-summary"), ({}, None))
+    transport, _ = data["files"].get((job_index, "transport-summary"), ({}, None))
+    for key in ("forward_barrier_eV", "reverse_barrier_eV", "endpoint_delta_eV", "highest_image"):
+        if isinstance(neb_summary.get(key), (int, float)):
+            results[key] = neb_summary[key]
+    for key in ("vineyard_prefactor_Hz", "saddle_imaginary_frequency_THz", "equivalent_hops", "charge_number"):
+        if isinstance(transport.get(key), (int, float)):
+            results[key] = transport[key]
+    return {"checked": iso(now), "state": state, "note": note, "workflow": "neb", "stages": stages, "results": results,
+            "current": current and current["label"], "finish": current and current["finish"], "basis": "limit" if current else None}

@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, encodeFile } from '../api.js';
 import { useWorkspace } from '../context.js';
-import { ConnectForm, JobBadge, JobProgress, Labelled, useClusterQueue } from '../cluster.jsx';
-import { DropZone, Icon, formatDate, useInterval, useToast } from '../ui.jsx';
+import { Labelled } from '../cluster.jsx';
+import { DropZone, Icon } from '../ui.jsx';
+import { JobList, JobReview, Section, WorkflowVersion, jobPath, withoutOldSetup } from './clusterjob.jsx';
 
 const SAVED_KEY = 'masgent-aimd-cluster';
 const CLUSTER_FIELDS = ['partition', 'nodes', 'ntasks', 'walltime', 'memory', 'constraint', 'account', 'vasp_module',
@@ -15,13 +16,14 @@ const start = {
 };
 
 function savedCluster() {
-  try { return JSON.parse(localStorage.getItem(SAVED_KEY)) || {}; } catch { return {}; }
+  try { return withoutOldSetup(JSON.parse(localStorage.getItem(SAVED_KEY)) || {}); } catch { return {}; }
 }
 
 /** Build an AIMD job from a form, review it, then submit it to the cluster over SSH. */
 export function AimdPanel() {
   const { catalog, material, reportError } = useWorkspace();
   const [cluster, setCluster] = useState(null);
+  const [workflow, setWorkflow] = useState(null);
   const [structure, setStructure] = useState(material || catalog.examples[0] || '');
   const [upload, setUpload] = useState(null);
   const [info, setInfo] = useState(null);
@@ -36,8 +38,8 @@ export function AimdPanel() {
 
   const loadJobs = useCallback(() => api('/cluster/aimd/jobs').then(data => setJobs(data.items)).catch(reportError), [reportError]);
   useEffect(() => {
-    api('/cluster').then(({ defaults, ...state }) => {
-      setCluster(state);
+    api('/cluster').then(({ defaults, workflow, ...state }) => {
+      setCluster(state); setWorkflow(workflow);
       setForm(current => ({ ...current, ...defaults, ...savedCluster() }));
     }).catch(reportError);
     loadJobs();
@@ -101,6 +103,7 @@ export function AimdPanel() {
 
   return <form className="tool-form" onSubmit={create}>
     <p className="muted">Fill in the calculation, create the job and review its files. Nothing is sent to {host} until you choose Submit.</p>
+    <WorkflowVersion workflow={workflow} />
 
     <Section title="Structure">
       <div className="field field-wide">
@@ -163,7 +166,7 @@ export function AimdPanel() {
       {input('walltime', 'Wall time per segment', { placeholder: '24:00:00' }, 'Unfinished runs continue automatically in a new segment.')}
       {num('nodes', 'Nodes', 1, 16)}
       {num('ntasks', 'MPI tasks', 1, 1024)}
-      {input('potcar_root', 'POTCAR library folder', { placeholder: '/path/to/potpaw_PBE' }, 'Folder on the cluster that contains Li_sv/POTCAR, O/POTCAR and so on.')}
+      {input('potcar_root', 'POTCAR library folder', { required: false, placeholder: 'Found automatically' }, 'Leave empty and Masgent finds your PBE library in your home and scratch folders on the cluster.')}
       {input('remote_base', 'Cluster folder', {}, 'Each job gets its own folder here.')}
       <div className="field field-wide">
         <span className="field-label">POTCAR labels</span>
@@ -188,10 +191,10 @@ export function AimdPanel() {
         {input('constraint', 'Node constraint', { required: false })}
         {input('account', 'Slurm account', { required: false, placeholder: 'Your default' })}
         {input('vasp_module', 'VASP module')}
-        <div className="field field-wide"><label htmlFor="aimd-setup">Extra setup commands</label>
-          <textarea id="aimd-setup" rows={3} spellCheck={false} value={form.setup} placeholder="source ~/my_env/bin/activate"
+        <div className="field field-wide"><span className="field-label"><label htmlFor="aimd-setup">Extra setup commands</label><span className="optional">optional</span></span>
+          <textarea id="aimd-setup" rows={2} spellCheck={false} value={form.setup} placeholder="Not needed"
             onChange={event => set('setup', event.target.value)} />
-          <small className="field-hint">Run on the cluster after the VASP module loads. The job needs a <code>python</code> command with NumPy and Matplotlib.</small></div>
+          <small className="field-hint">Masgent sets up Python on the cluster by itself (NumPy, SciPy, Matplotlib, spglib, ASE and pymatgen, in ~/.masgent/env). Leave this empty unless your site needs something unusual.</small></div>
       </div>
     </details>
 
@@ -200,107 +203,6 @@ export function AimdPanel() {
       <button className="btn btn-primary" disabled={busy || !info}>{busy
         ? <><span className="spinner spinner-light" /> Creating…</> : <>Create job <Icon name="arrowRight" size={16} /></>}</button>
     </div>
-    <JobList jobs={jobs} open={id => api('/cluster/aimd/jobs/' + id).then(setJob).catch(reportError)} />
+    <JobList jobs={jobs} open={id => api(jobPath({ id })).then(setJob).catch(reportError)} />
   </form>;
-}
-
-function Section({ title, note, children }) {
-  return <fieldset className="aimd-section"><legend>{title}</legend>{note && <p className="muted">{note}</p>}
-    <div className="form-grid">{children}</div></fieldset>;
-}
-
-function JobList({ jobs, open }) {
-  if (!jobs.length) return null;
-  return <section><div className="section-head"><h3>Submitted jobs</h3><a className="btn btn-ghost btn-sm" href="#/jobs"><Icon name="clock" size={14} /> View job queue</a></div><ul className="aimd-jobs">
-    {jobs.map(job => <li key={job.id}><button type="button" className="aimd-job" onClick={() => open(job.id)}>
-      <span><strong>{job.name}</strong><small>{formatDate(job.submitted || job.created)}{job.array_job_id ? ` · Slurm ${job.array_job_id}` : ''}</small></span>
-      <JobBadge job={job} /></button></li>)}
-  </ul></section>;
-}
-
-export function JobReview({ job, setJob, cluster, setCluster, onFinished, back, backLabel }) {
-  const { reportError } = useWorkspace();
-  const toast = useToast();
-  const [file, setFile] = useState('INCAR');
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const { summary } = job;
-  const { resources } = summary;
-  const sendable = ['draft', 'failed'].includes(job.status);
-  const followed = Boolean(job.array_job_id);
-  const { queue, refresh } = useClusterQueue(followed);
-  const tracked = queue?.items.find(item => item.id === job.id) || job;
-
-  useInterval(async () => {
-    try {
-      const next = await api('/cluster/aimd/jobs/' + job.id);
-      setJob(current => current?.id === next.id ? next : current);
-      if (next.status === 'submitting') return;
-      onFinished();
-      if (next.status === 'submitted') toast(`${next.name} submitted as Slurm job ${next.array_job_id}.`, { tone: 'success' });
-    } catch (err) { if (err.status === 401) reportError(err); }
-  }, job.status === 'submitting' ? 1500 : null);
-
-  async function submit() {
-    setBusy(true); setError('');
-    try { setJob(await api(`/cluster/aimd/jobs/${job.id}/submit`, {})); }
-    catch (err) {
-      if (err.status === 401) reportError(err);
-      else { setError(err.message); api('/cluster').then(({ defaults, ...state }) => setCluster(state)).catch(() => {}); }
-    } finally { setBusy(false); }
-  }
-
-  const facts = [
-    ['Structure', `${summary.formula}, about ${summary.atoms} atoms`],
-    ['Temperatures', summary.temperatures.join(', ') + ' K'],
-    ['Length', `${summary.steps} steps (${summary.picoseconds} ps) each`],
-    ['Mobile ion', summary.mobile],
-    ['Slurm', `${summary.temperatures.length} × ${resources.ntasks} tasks on ${resources.nodes} node(s), ${resources.partition}, ${resources.walltime}`],
-    ['POTCARs', `${summary.potcars.join(', ')} from ${summary.potcar_root}`],
-    ['Cluster folder', job.remote_dir || `${job.remote_base}/${job.id}`],
-    ...(job.array_job_id ? [['Slurm job IDs', `AIMD ${job.array_job_id}, analysis ${job.analysis_job_id}`]] : []),
-  ];
-
-  return <div className="stack">
-    <div className="aimd-review-head"><div><h3>{job.name}</h3><JobBadge job={tracked} /></div>
-      <div className="form-actions">
-        <button className="btn btn-ghost btn-sm" onClick={back} disabled={job.status === 'submitting'}>{backLabel || (sendable ? 'Edit settings' : 'Back to the form')}</button>
-        {followed && !backLabel && <a className="btn btn-ghost btn-sm" href="#/jobs"><Icon name="clock" size={14} /> View job queue</a>}
-        <a className="btn btn-ghost btn-sm" href={`/api/cluster/aimd/jobs/${job.id}/archive`}><Icon name="download" size={14} /> Download job files</a>
-      </div></div>
-    {job.status === 'submitting' && <p className="alert alert-info" role="status"><span className="spinner" /> {job.message}</p>}
-    {job.status === 'submitted' && <p className="alert alert-success"><Icon name="check" size={16} /> Slurm accepted the job as {job.array_job_id}.</p>}
-    {['failed', 'unknown'].includes(job.status) && <p className={'alert alert-' + (job.status === 'failed' ? 'error' : 'warning')} role="alert"><Icon name="alert" size={16} /> {job.message}</p>}
-    {followed && queue?.error && <p className="alert alert-warning" role="alert"><Icon name="alert" size={16} /> {queue.error}</p>}
-    {tracked.live ? <JobProgress live={tracked.live} /> : followed && (queue
-      ? queue.connected && !queue.error && <p className="muted">Progress is shown for jobs submitted with the connected account.</p>
-      : <p className="muted" role="status"><span className="spinner" /> Reading the Slurm queue…</p>)}
-    {followed && queue && !queue.connected && tracked.live?.state !== 'finished' && <section className="card inset">
-      <ConnectForm host={queue.host} onConnected={state => { setCluster(state); refresh(); }} /></section>}
-    <dl className="kv">{facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-    {summary.warnings.length > 0 && <div className="alert alert-warning"><Icon name="alert" size={16} />
-      <ul>{summary.warnings.map(text => <li key={text}>{text}</li>)}</ul></div>}
-    {summary.sites.map((table, index) => <div key={index}><strong>{table.defect}</strong>
-      <ul className="aimd-sites">{table.sites.map(site => <li key={site.site_type}>Site type {site.site_type}: {site.label}
-        {site.site_type === table.chosen && <span className="badge badge-info">used</span>}</li>)}</ul></div>)}
-
-    <div>
-      <div className="segmented small" role="tablist" aria-label="Job files">
-        {[...Object.keys(summary.preview), ...(job.log ? ['Submission log'] : [])].map(name => <button key={name} type="button" role="tab"
-          aria-selected={file === name} aria-checked={file === name} onClick={() => setFile(name)}>{name}</button>)}</div>
-      <pre className="log aimd-file">{file === 'Submission log' ? job.log : summary.preview[file]}</pre>
-      {file === 'INCAR' && <small className="field-hint">Preview for {summary.temperatures[0]} K. The cluster writes the final INCAR for each temperature from the actual supercell.</small>}
-    </div>
-
-    {sendable && cluster && <section className="card inset stack">
-      {cluster.connected ? <div className="aimd-review-head">
-        <p>Connected to <strong>{cluster.host}</strong> as {cluster.username}.</p>
-        <div className="form-actions">
-          <button className="btn btn-ghost btn-sm" onClick={() => api('/cluster/disconnect', {}).then(setCluster).catch(reportError)}>Disconnect</button>
-          <button className="btn btn-primary" onClick={submit} disabled={busy}><Icon name="send" size={16} /> {job.status === 'failed' ? 'Try again' : 'Submit to cluster'}</button>
-        </div></div>
-        : <ConnectForm host={cluster.host} onConnected={setCluster} />}
-      {error && <p className="alert alert-error" role="alert"><Icon name="alert" size={16} /> {error}</p>}
-    </section>}
-  </div>;
 }

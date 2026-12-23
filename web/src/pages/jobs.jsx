@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { ConnectForm, JobBadge, JobProgress, formatWhen, useClusterQueue } from '../cluster.jsx';
 import { useWorkspace } from '../context.js';
-import { EmptyState, Icon, Skeleton, StatusBadge, formatDate, formatDuration, navigate, runEstimate } from '../ui.jsx';
-import { JobReview } from './aimd.jsx';
+import { EmptyState, Icon, Skeleton, StatusBadge, formatDate, formatDuration, navigate, runEstimate, useToast } from '../ui.jsx';
+import { JobReview, canDelete, jobPath } from './clusterjob.jsx';
 
 /** Every job in one place: cluster jobs sent from Masgent, other Slurm jobs, and runs on this server. */
 export function JobsPage({ jobId }) {
@@ -11,8 +11,17 @@ export function JobsPage({ jobId }) {
 }
 
 function Queue() {
-  const { runs } = useWorkspace();
+  const { runs, reportError } = useWorkspace();
+  const toast = useToast();
   const { queue, loading, refresh } = useClusterQueue();
+  async function remove(job) {
+    if (!window.confirm(`Delete “${job.name}”? It was never submitted.`)) return;
+    try {
+      const result = await api(jobPath(job, '/delete'), {});
+      toast(result.note ? `${job.name} deleted. ${result.note}` : `${job.name} deleted.`, { tone: result.note ? 'warning' : 'success' });
+      refresh();
+    } catch (err) { reportError(err); }
+  }
   const active = runs.filter(run => ['queued', 'running'].includes(run.status));
 
   return <div className="stack-lg">
@@ -33,13 +42,16 @@ function Queue() {
             <p className="muted">{queue.items.some(job => job.live) ? 'Not connected. The progress below is from the last check.' : 'Connect to read the Slurm queue.'}</p>
             <ConnectForm host={queue.host} onConnected={refresh} /></section>}
         {queue.items.length ? <ul className="queue-list">{queue.items.map(job => <li key={job.id} className="queue-item">
-          <div className="aimd-review-head"><div><h3>{job.name}</h3><JobBadge job={job} /></div>
-            <a className="btn btn-ghost btn-sm" href={'#/jobs/' + job.id}>Details</a></div>
+          <div className="aimd-review-head"><div><h3>{job.name}</h3><span className="chip">{job.workflow === 'neb' ? 'NEB' : 'AIMD'}</span><JobBadge job={job} /></div>
+            <div className="form-actions">
+              {canDelete(job) && <button className="btn btn-ghost btn-sm btn-danger-text" onClick={() => remove(job)}><Icon name="trash" size={14} /> Delete</button>}
+              <a className="btn btn-ghost btn-sm" href={'#/jobs/' + job.id}>Details</a></div></div>
           <small className="muted">{job.submitted ? `Submitted ${formatDate(job.submitted)}` : `Created ${formatDate(job.created)}`}
-            {job.array_job_id ? ` · Slurm ${job.live?.array_job_id || job.array_job_id}` : ''}{job.username ? ` · ${job.username}` : ''}</small>
-          {job.live ? (job.live.state === 'finished' ? null : <JobProgress live={job.live} />) : job.message && <p className="muted">{job.message}</p>}
+            {job.array_job_id ? ` · Slurm ${job.live?.array_job_id || job.array_job_id}` : job.slurm_ids?.length ? ` · Slurm ${job.slurm_ids.join(', ')}` : ''}{job.username ? ` · ${job.username}` : ''}</small>
+          {job.live && job.status !== 'cancelled' ? (job.live.state === 'finished' ? null : <JobProgress live={job.live} />) : job.message && <p className="muted">{job.message}</p>}
         </li>)}</ul> : <EmptyState icon="send" title="No cluster jobs yet">
-          <a className="btn btn-primary btn-sm" href="#/tools/workflows/generate_vasp_workflow_of_aimd">Create an AIMD job</a></EmptyState>}
+          <div className="form-actions"><a className="btn btn-primary btn-sm" href="#/tools/workflows/generate_vasp_workflow_of_aimd">Create an AIMD job</a>
+            <a className="btn btn-ghost btn-sm" href="#/tools/workflows/generate_vasp_workflow_of_neb">Create an NEB job</a></div></EmptyState>}
       </>}
     </section>
 
@@ -68,8 +80,8 @@ function JobDetail({ jobId }) {
   const { reportError } = useWorkspace();
   const [job, setJob] = useState(null);
   const [cluster, setCluster] = useState(null);
-  const load = useCallback(() => Promise.all([api('/cluster/aimd/jobs/' + encodeURIComponent(jobId)), api('/cluster')])
-    .then(([next, { defaults, ...state }]) => { setJob(next); setCluster(state); })
+  const load = useCallback(() => Promise.all([api(jobPath({ id: jobId })), api('/cluster')])
+    .then(([next, { defaults, workflow, ...state }]) => { setJob(next); setCluster(state); })
     .catch(err => { reportError(err); if (err.status === 404) navigate('jobs'); }), [jobId, reportError]);
   useEffect(() => { load(); }, [load]);
   return <section className="card">{job ? <JobReview job={job} setJob={setJob} cluster={cluster} setCluster={setCluster}
