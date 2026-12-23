@@ -216,3 +216,14 @@ export function useInterval(callback, delay) {
     return () => clearInterval(id);
   }, [delay]);
 }
+
+/** Summary tile used on the dashboard and the system page: icon, label, value and a short hint. */
+export function Stat({ icon, label, value, hint, onClick, live }) {
+  const Tag = onClick ? 'button' : 'div';
+  return <Tag className={'stat card' + (onClick ? ' interactive' : '')} onClick={onClick} type={onClick ? 'button' : undefined}>
+    {icon && <span className="stat-icon"><Icon name={icon} /></span>}
+    <span className="stat-label">{label}{live && <span className="pulse-dot" />}</span>
+    <strong className="stat-value">{value}</strong>
+    {hint && <span className="stat-hint">{hint}</span>}
+  </Tag>;
+}

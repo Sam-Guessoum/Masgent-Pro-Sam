@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { useWorkspace } from '../context.js';
 import { AiKeysPanel, ApiKeyForm } from './apikey.jsx';
-import { Icon, Skeleton, formatBytes, groupIcons } from '../ui.jsx';
+import { Icon, Skeleton, Stat, formatBytes, groupIcons } from '../ui.jsx';
 
 export function SystemPage() {
   const { reportError, catalog } = useWorkspace();
@@ -21,10 +21,10 @@ export function SystemPage() {
     </header>
     {!system ? <div className="card"><Skeleton lines={6} /></div> : <>
       <section className="stats-grid">
-        <Metric label="Tools available" value={`${system.tools_available} / ${system.tools_total}`} />
-        <Metric label="Active runs" value={system.active_runs} />
-        <Metric label="Stored data" value={formatBytes(system.storage_bytes)} />
-        <Metric label="Python" value={system.python} />
+        <Stat icon="sparkle" label="Tools available" value={`${system.tools_available}/${system.tools_total}`} hint="Enabled on this server" />
+        <Stat icon="clock" label="Active runs" value={system.active_runs} hint={system.active_runs ? 'Running or queued' : 'Queue idle'} live={system.active_runs > 0} />
+        <Stat icon="folder" label="Stored data" value={formatBytes(system.storage_bytes)} hint="Runs, uploads and outputs" />
+        <Stat icon="build" label="Python" value={system.python} hint="Server interpreter" />
       </section>
       <section className="card"><h2>Materials Project connection</h2><ApiKeyForm onChange={load} /></section>
       <section className="card"><h2>AI model keys</h2><AiKeysPanel onChange={load} /></section>
@@ -61,10 +61,6 @@ export function SystemPage() {
       </section>}
     </>}
   </div>;
-}
-
-function Metric({ label, value }) {
-  return <div className="stat card"><span className="stat-label">{label}</span><strong className="stat-value">{value}</strong></div>;
 }
 
 function Row({ ok, title, detail }) {

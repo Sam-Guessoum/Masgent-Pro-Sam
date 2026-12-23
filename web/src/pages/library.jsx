@@ -61,7 +61,7 @@ export function Library({ runId }) {
           {list.map((run, i) => <li key={run.run_id} style={{ '--delay': `${Math.min(i, 12) * 25}ms` }}>
             <a className="run-row" href={'#/results/' + encodeURIComponent(run.run_id)} aria-current={run.run_id === runId ? 'true' : undefined}>
               <span className="run-row-main">
-                <strong>{run.starred && <Icon name="star" size={13} className="star-on" />} {run.label || run.tool_title}</strong>
+                <strong title={run.label || run.tool_title}>{run.starred && <Icon name="star" size={13} className="star-on" />}<span className="run-row-name">{run.label || run.tool_title}</span></strong>
                 <small>{run.label ? run.tool_title + ' · ' : ''}{formatDate(run.created)}{run.duration_s != null ? ' · ' + formatDuration(run.duration_s) : ''}</small>
               </span>
               <StatusBadge status={run.status} />

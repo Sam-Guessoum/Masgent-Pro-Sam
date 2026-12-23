@@ -6,6 +6,29 @@ const encoded = name => name.split('/').map(encodeURIComponent).join('/');
 const dataFile = /\.csv$|(?:^|\/)(?:elastic_constants\.txt|masgent_mlps_(?:md|single)\.log)$/i;
 const structureFile = /(?:^|\/)(?:POSCAR|CONTCAR)(?:_[^/]+)?$|\.(?:vasp|poscar|cif)$/i;
 const structureRank = file => (/CONTCAR/i.test(file) ? 0 : /equilibrium|supercell|slab|interface|defect/i.test(file) ? 1 : /(^|\/)POSCAR$/.test(file) ? 2 : 3);
+const SUPERSCRIPT = { '-': '⁻', 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹' };
+const sup = text => [...String(text)].map(c => SUPERSCRIPT[c] ?? c).join('');
+const UNITS = [[/_uV_K$/, 'µV/K'], [/_S_cm$/, 'S/cm'], [/_W_mK2?$/, 'W/m·K'], [/_eV_atom$/, 'eV/atom'], [/_meV$/, 'meV'], [/_eV$/, 'eV'], [/_GPa$/, 'GPa'], [/_A3$/, 'Å³'], [/_Ang$|_A$/, 'Å'], [/_s$/, 's']];
+const WORDS = { bte: 'BTE', wang: 'Wang', yi: 'Yi', avg: 'average', sigma: 'Conductivity σ', seebeck: 'Seebeck', dos: 'DOS', vbm: 'VBM', cbm: 'CBM', mae: 'MAE', rmse: 'RMSE', r2: 'R²', n: 'n-type', p: 'p-type' };
+/** "seebeck_n_1e19_cm-3_300K_uV_K" -> { label: "Seebeck n-type 1×10¹⁹ cm⁻³ · 300 K", unit: "µV/K" } */
+export function metricLabel(key) {
+  let name = String(key), unit = '';
+  for (const [pattern, text] of UNITS) if (pattern.test(name)) { unit = text; name = name.replace(pattern, ''); break; }
+  const words = name.split('_').filter(Boolean).map(word => {
+    if (/^\d+K$/.test(word)) return `· ${word.slice(0, -1)} K`;
+    const power = word.match(/^(\d+(?:\.\d+)?)e(-?\d+)$/);
+    if (power) return `${power[1]}×10${sup(power[2])}`;
+    if (/^cm-?\d$/.test(word)) return 'cm' + sup(word.slice(2));
+    return WORDS[word.toLowerCase()] ?? word;
+  });
+  const label = words.join(' ').replace(/^./, c => c.toUpperCase());
+  return { label, unit };
+}
+const MetricTile = ({ name, value, delay }) => {
+  const { label, unit } = metricLabel(name);
+  return <div className="metric" style={delay ? { '--delay': delay } : undefined} title={name}>
+    <span>{label}</span><strong>{format(value)}{unit && <small> {unit}</small>}</strong></div>;
+};
 const format = value => typeof value === 'number' ? Number(value.toPrecision(5)).toString() : (value ?? '—');
 
 export function CalculationResults({ run, api, onError }) {
@@ -32,7 +55,7 @@ export function CalculationResults({ run, api, onError }) {
       <CrystalPreview key={activeStructure} endpoint={`/runs/${encodeURIComponent(run.run_id)}/structure/${encoded(activeStructure)}`} api={api} onError={onError} />
     </div>}
     {metrics.length > 0 && <div className="metric-grid">{metrics.map(([name, value], i) =>
-      <div key={name} className="metric" style={{ '--delay': `${i * 40}ms` }}><span>{name.replaceAll('_', ' ')}</span><strong>{format(value)}</strong></div>)}</div>}
+      <MetricTile key={name} name={name} value={value} delay={`${i * 40}ms`} />)}</div>}
     {plots.length > 0 && <div className="calculation-plots">{plots.map(file =>
       <figure key={file}>
         <button type="button" className="plot-button" onClick={() => setZoomed(file)} aria-label={'Enlarge ' + file.split('/').pop()}>
@@ -109,7 +132,7 @@ function Dataset({ endpoint, api, onError }) {
         : <p className="muted">No paired numerical values in the selected columns.</p>}
     </> : table}
     {data.metrics && Object.keys(data.metrics).length > 0 && <div className="metric-grid">{Object.entries(data.metrics).map(([key, value]) =>
-      <div key={key} className="metric"><span>{key}</span><strong>{format(value)}</strong></div>)}</div>}
+      <MetricTile key={key} name={key} value={value} />)}</div>}
     {data.truncated && <p className="muted small">Preview limited to the first 2,000 rows. Download the source file for all values.</p>}
   </>;
 }
