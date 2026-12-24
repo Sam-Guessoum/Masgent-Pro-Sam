@@ -75,6 +75,91 @@ const qLinks = {
   generate_vasp_workflow_of_elastic_constants: 0, analyze_vasp_workflow_of_elastic_constants: 0,
 };
 
+const models = [
+ ['Near-equilibrium energy','Volume (Å³)','Energy (eV)','Cell volume (Å³)|Bulk modulus (GPa)|Minimum energy (eV)',[16,120,-5],'Quadratic expansion near equilibrium at fixed temperature. Supply a relaxed volume and a measured or fitted bulk modulus.'],
+ ['Defect energy','Fermi level (eV)','Formation energy (eV)','Formation energy at VBM (eV)|Integer charge|Band gap (eV)',[1.7,-1,2],'Adds charge times Fermi level to the corrected formation energy at the valence band maximum.'],
+ ['Reaction free energy','Temperature (K)','ΔG (kJ/mol)','ΔH (kJ/mol)|ΔS (J/mol/K)',[-95,-82],'Uses ΔG = ΔH − TΔS with constant enthalpy and entropy. Negative values favor products at the specified reference conditions.'],
+ ['Binary pair mismatch','Atomic fraction','Absolute error','Fraction of species A (0–1)|Measured pair correlation (−1 to 1)',[0.35,0.15],'Compares a measured ±1 spin correlation with the random binary target (2x − 1)². The curve varies composition at fixed measured correlation.'],
+ ['Mean adsorption energy','Adsorbates','eV per adsorbate','Covered slab (eV)|Clean slab (eV)|Reference per adsorbate (eV)|Adsorbate count',[-114,-100,-5,2],'Subtract the clean slab and adsorbate reference energies from the covered slab energy. Use compatible cells and settings.'],
+ ['Average insertion voltage','Transferred electrons','Voltage (V)','Initial energy (eV)|Final energy (eV)|Metal per atom (eV)|Inserted atoms',[-20,-26,-2,1],'Monovalent insertion at 0 K. Uses the negative insertion energy per electron with a metal reference. Match host cell sizes.'],
+ ['Work of adhesion','Total area (Å²)','Adhesion (J/m²)','Separated slabs combined (eV)|Joined cell (eV)|Total interface area (Å²)',[-90,-96,48],'Divides the energy gained by joining slabs by total interface area. Multiply the cell face area by the number of equivalent interfaces.']
+];
+
+function saveText(name,text,type) {
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([text],{type})); a.download=name; a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+
+function Chart({points,title,x,y}) {
+  const ref=useRef(null);
+  const xs=points.map(p=>p[0]), ys=points.map(p=>p[1]);
+  const axis=(vs,i)=>Math.min(...vs)+(Math.max(...vs)-Math.min(...vs))*i/4;
+  const pos=(v,vs)=>axis(vs,4)===axis(vs,0) ? 0.5 : (v-axis(vs,0))/(axis(vs,4)-axis(vs,0));
+  const fmt=v=>Number(v.toPrecision(5));
+  return <div>
+    <svg ref={ref} xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 335" width="100%" role="img" aria-label={title} style={{background:'#f8fafc',borderRadius:12}}>
+      <rect width="640" height="335" fill="#f8fafc"/>
+      <g fontFamily="sans-serif" fill="#18334a" fontSize="13">
+        <text x="24" y="28" fontWeight="bold">{title}</text><text x="24" y="52">{y}</text>
+        {[0,1,2,3,4].map(i=><g key={i}>
+          <path stroke="#d5e1ec" d={'M105 '+(265-48*i)+' H585'}/>
+          <text x="95" y={269-48*i} textAnchor="end">{fmt(axis(ys,i))}</text>
+          <text x={105+i*120} y="287" textAnchor="middle">{fmt(axis(xs,i))}</text>
+        </g>)}
+        <text x="345" y="316" textAnchor="middle">{x}</text>
+        <polyline fill="none" stroke="#087e85" strokeWidth="2" points={points.map(([a,b])=>[105+480*pos(a,xs),265-192*pos(b,ys)].join(',')).join(' ')}/>
+        {points.map(([a,b],i)=><circle key={i} cx={105+480*pos(a,xs)} cy={265-192*pos(b,ys)} r="4" fill="#2454b4"><title>{fmt(a)} · {fmt(b)}</title></circle>)}
+      </g>
+    </svg>
+    <div className="presets"><button className="preset" type="button" onClick={()=>saveText('plot.svg',ref.current.outerHTML,'image/svg+xml')}>Download plot</button>
+    <button className="preset" type="button" onClick={()=>saveText('points.csv',[x+','+y,...points.map(p=>p.slice(0,2).join(','))].join('\n'),'text/csv')}>Download CSV</button></div>
+  </div>;
+}
+
+function Calculator({index}) {
+  const [title,x,y,fields,defaults,help]=models[index];
+  const [values,set]=useState(defaults), [points,plot]=useState(null), [error,warn]=useState(''), [cell,load]=useState(null), [busy,wait]=useState(false);
+  function update(i,v){set(values.map((a,j)=>i===j?v:a));plot(null);warn('');}
+  async function run(file){
+    wait(true);warn('');plot(null);
+    try {
+      if(file){load(null);load(await api('/q-cell',{filename:file.name,upload:await encodeFile(file)}));}
+      else plot((await api('/q-calculate/'+index,{values:values.map(Number)})).points);
+    } catch(e){warn(e.message);} finally {wait(false);}
+  }
+  return <div className="card inset stack">
+    <strong>{title}</strong>
+    <details><summary>About this tool</summary><p>{help}</p><p>Uses supplied values. A structure provides geometry and composition only. Obtain energies separately from consistent calculations.</p></details>
+    <label>Inspect a POSCAR or CIF <input type="file" disabled={busy} onChange={e=>{const f=e.target.files[0];if(f)run(f);e.target.value='';}}/></label>
+    {cell && <div>{cell.formula} · {cell.sites} sites · {cell.volume.toFixed(3)} Å³ · ab face {cell.area.toFixed(3)} Å²
+      {index===0 && <button type="button" onClick={()=>update(0,cell.volume)}>Use volume</button>}
+      {index===6 && <button type="button" onClick={()=>update(2,cell.area)}>Use one face</button>}
+      {index===3 && Object.entries(cell.fractions).map(([el,v])=><button type="button" key={el} onClick={()=>update(0,v)}>Use {el} fraction</button>)}
+    </div>}
+    <small>Illustrative starting values · replace with your inputs</small>
+    <form className="stack" onSubmit={e=>{e.preventDefault();run();}}>
+      {fields.split('|').map((f,i)=><label key={f}>{f} <input type="number" step="any" required disabled={busy} value={values[i]} onChange={e=>update(i,e.target.value)}/></label>)}
+      <button className="btn btn-primary" disabled={busy}>{busy?'Working…':'Calculate'}</button>
+    </form>
+    {error && <p role="alert">{error}</p>}
+    {points && <><strong>{y} · {points.length===1?points[0][1].toPrecision(6):Math.min(...points.map(p=>p[1])).toPrecision(5)+' to '+Math.max(...points.map(p=>p[1])).toPrecision(5)}</strong>
+      {index===3 && <p>Selected mismatch {Math.abs((2*Number(values[0])-1)**2-Number(values[1])).toPrecision(5)}</p>}
+      <Chart points={points} title={title} x={x} y={y}/></>}
+  </div>;
+}
+
+
+const examples = [
+ [[0,0],[200,-0.004],[400,-0.016],[600,-0.036],[800,-0.064],[1000,-0.1]],
+ [[0.1,1.6],[0.4,1.15],[0.8,0.9],[1.2,1.05],[1.6,1.5]],
+ [[300,-115],[500,-93],[700,-71],[900,-49],[1100,-27],[1300,-5]],
+ [[16,0.21],[32,0.13],[48,0.09],[64,0.08],[96,0.046],[128,0.035]],
+ [[0.125,-2.2],[0.25,-2.1],[0.5,-1.85],[0.75,-1.44],[1,-0.9]],
+ [[0,4.2],[0.25,4.2],[0.25,3.9],[0.6,3.9],[0.6,3.55],[1,3.55]],
+ [[1.5,-0.4],[1.8,1.1],[2,1.6],[2.2,1.4],[2.6,0.8],[3,0.35],[4,0.05]]
+];
+
 function QResults({ tool }) {
   const { catalog } = useWorkspace();
   const index = tool.qIndex ?? qLinks[tool.id];
@@ -86,7 +171,6 @@ function QResults({ tool }) {
   const [busy, wait] = useState(false);
   const [group, select] = useState(0);
   const path = '/q-results/' + index;
-  const repo = "https://github.com/Songgy25/Q_Infinite/blob/" + spec.rev + "/";
   const image = './api' + path + '/' + figure;
   const json = spec.files[0].endsWith('.json');
   async function read(file) {
@@ -104,35 +188,23 @@ function QResults({ tool }) {
     } catch (e) { warn(e.message); } finally { wait(false); }
   }
   const points = result?.series[group].points || [];
-  const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
-  const scale = (arr, size) => {
-    const low = Math.min(...arr), range = Math.max(...arr) - low;
-    return v => range ? size * ((v - low) / range) : size / 2;
-  };
-  const x = scale(xs, 440), y = scale(ys, 165);
   return <details className="card inset" open={tool.qIndex != null || !!tool.unavailable}>
-    <summary><strong>Examples · {spec.label}</strong></summary>
+    <summary><strong>Examples{spec.examplesEnabled && !failed ? ' · '+spec.label : ''}</strong></summary>
     <div className="stack">
-      <div className="presets">{spec.files.slice(1).map((f,i) =>
+      {spec.examplesEnabled && <div className="presets">{spec.files.slice(1).map((f,i) =>
         <button type="button" className="preset" key={f} aria-pressed={figure === i+1}
-          onClick={() => { choose(i+1); fail(false); }}>{f.split('/').pop().replace('.png','').replaceAll('_',' ')}</button>)}</div>
-      {!spec.examplesEnabled ? <p><a href={repo + spec.files[figure]} target="_blank" rel="noreferrer">Open selected figure on GitHub ↗</a> · Repository access required</p> : failed ? <p role="status">Private figure unavailable. Check server access to Q_Infinite.</p> :
-        <a href={image} target="_blank" rel="noreferrer"><img key={image} alt={spec.label} width="100%" loading="lazy" src={image} onError={() => fail(true)} /></a>}
-      <small><a href={'https://github.com/Songgy25/Q_Infinite/tree/' + spec.rev + '/' + spec.files[0].split('/')[0]} target="_blank" rel="noreferrer">Q_Infinite · {spec.rev.slice(0,7)}</a></small>
+          onClick={() => { choose(i+1); fail(false); }}>{f.split('/').pop().replace('.png','').replaceAll('_',' ')}</button>)}</div>}
+      {spec.examplesEnabled && !failed ? <><img key={image} alt={spec.label} width="100%" loading="lazy" src={image} onError={() => fail(true)} /><a href={image} download={spec.files[figure].split('/').pop()}>Download figure</a></> :
+        <Chart title={'Illustrative example · '+spec.title} x={spec.x} y={spec.y} points={examples[index]}/>}
       <p>Plot {spec.y} against {spec.x} from {json ? 'a JSON array with name and temperature_profile for each reaction' : 'a CSV with these column names'}.</p>
-      {!spec.examplesEnabled ? <a href={repo + spec.files[0]} target="_blank" rel="noreferrer">Open example data on GitHub ↗</a> : <button type="button" className="btn" disabled={busy} onClick={() => read(null)}>{busy ? 'Reading…' : 'Analyze example'}</button>}
+      {spec.examplesEnabled && <button type="button" className="btn" disabled={busy} onClick={() => read(null)}>{busy ? 'Reading…' : 'Analyze example'}</button>}
       <label>Analyze your results on this server <input type="file" disabled={busy} accept={json ? '.json' : '.csv'}
         onChange={e => { const f=e.target.files[0]; if(f) read(f); e.target.value=''; }} /></label>
       {error && <p role="alert">{error}</p>}
       {result && <>
         <strong>{result.source} · {points.length} points · {result.skipped} skipped overall</strong>
         {json && <label>Reaction <select value={group} onChange={e=>select(Number(e.target.value))}>{result.series.map((s,i)=><option key={i} value={i}>{s.name}</option>)}</select></label>}
-        <svg viewBox="0 0 520 245" role="img" aria-label={spec.y+' versus '+spec.x}>
-          <path d="M45 30 V195 H485" fill="none" stroke="currentColor"/>
-          <text x="45" y="17" fill="currentColor" fontSize="12">{spec.y} · {Math.min(...ys)} to {Math.max(...ys)}</text>
-          {points.map(([a,b,id],i)=><circle key={i} cx={45+x(a)} cy={195-y(b)} r="3" fill="var(--accent)"><title>{id} ({a}, {b})</title></circle>)}
-          <text x="265" y="225" textAnchor="middle" fill="currentColor" fontSize="12">{spec.x} · {Math.min(...xs)} to {Math.max(...xs)}</text>
-        </svg>
+        <Chart points={points} title={spec.title} x={spec.x} y={spec.y}/>
         <details><summary>View data</summary><div style={{maxHeight:300,overflow:'auto'}}><table><thead><tr><th>Record / start</th><th>{spec.x}</th><th>{spec.y}</th></tr></thead>
           <tbody>{points.map(([a,b,id],i)=><tr key={i}><td>{id}</td><td>{a}</td><td>{b}</td></tr>)}</tbody></table></div></details>
       </>}
@@ -141,7 +213,7 @@ function QResults({ tool }) {
 }
 
 function ToolPanel({ tool }) {
-  if (tool.qIndex != null) return <section className="tool-panel card stack"><h2>{tool.title}</h2><p>{tool.description}</p><QResults tool={tool} /></section>;
+  if (tool.qIndex != null) return <section className="tool-panel card stack"><h2>{tool.title}</h2><p>{tool.description}</p><Calculator index={tool.qIndex}/><QResults tool={tool} /></section>;
   return <StandardTool tool={tool} />;
 }
 
@@ -166,11 +238,11 @@ function StandardTool({ tool }) {
       <button type="button" role="radio" aria-checked={!filesOnly} onClick={() => setFilesOnly(false)}>Run on the cluster</button>
       <button type="button" role="radio" aria-checked={filesOnly} onClick={() => setFilesOnly(true)}>Generate VASP files only</button>
     </div>}
-    {tool.help && !onCluster && <div className={'help-box' + (showHelp ? ' open' : '')}>
+    {(tool.help || toolGuide[tool.id] || tool.description) && !onCluster && <div className={'help-box' + (showHelp ? ' open' : '')}>
       <button type="button" className="help-toggle" aria-expanded={showHelp} onClick={() => setShowHelp(!showHelp)}>
         <Icon name="info" size={16} /> About this tool <Icon name="chevron" size={14} className="chev" />
       </button>
-      <div className="help-body"><div><Markdown text={tool.help} /></div></div>
+      <div className="help-body"><div><Markdown text={tool.help || toolGuide[tool.id] || tool.description} /></div></div>
     </div>}
     {tool.unavailable && tool.id === 'generate_vasp_poscar' ? <div className="card inset"><ApiKeyForm /></div> : null}
     {tool.unavailable && tool.id !== 'generate_vasp_poscar' ? <div className="alert alert-warning"><Icon name="alert" size={18} />
@@ -759,7 +831,7 @@ function ReferenceFigures({ tool }) {
         <img key={id} width="100%" loading="lazy" src={image} alt={title} />
       </a>
       <figcaption><strong>{title}</strong><br /><small className="muted">Example · 
-        <a href={source} target="_blank" rel="noreferrer" title={credit}>{credit.startsWith("Liu") ? "Liu et al. · CC BY 4.0" : "Masgent"}</a>
+        <span>{credit.startsWith("Liu") ? "Liu et al. · CC BY 4.0" : "Reference plot"}</span>
         {' · '}<a href={image} download>Download PNG</a></small>
       </figcaption>
     </figure>
