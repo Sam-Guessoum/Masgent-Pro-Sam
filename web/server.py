@@ -133,6 +133,127 @@ def cluster_options():
             for option in options]
 
 
+Q_REV = "ce5360e82f1f3f7228bb749f0c2265d8c52544cf"
+Q_RESULTS = [
+    {
+        "title": "Temperature and EOS",
+        "label": "FeNi FCC",
+        "x": "T",
+        "y": "Fele_3.55",
+        "description": "Compare electronic free energy across temperatures. The electronic table is separate from the FeNi plots.",
+        "files": [
+            "EOS_temperature/F_S_E_ele_1.csv",
+            "EOS_temperature/examples/FeNi_FCC/EOS_temperature.png",
+            "EOS_temperature/examples/FeNi_FCC/Thermal_properties.png",
+            "EOS_temperature/examples/FeNi_FCC/Elastic_constants.png"
+        ]
+    },
+    {
+        "title": "Point defects",
+        "label": "LaFeO₃ at 0 K",
+        "x": "transition_level_above_VBM_eV",
+        "y": "formation_energy_eV",
+        "description": "Inspect charge transitions relative to the valence band maximum.",
+        "files": [
+            "Point_defect/examples/LaFeO3/0K/transition_levels.csv",
+            "Point_defect/examples/LaFeO3/0K/defect_formation_energy.png",
+            "Point_defect/examples/LaFeO3/0K/chemical_potential_region_2d.png"
+        ]
+    },
+    {
+        "title": "Reaction stability",
+        "label": "Alloy oxidation",
+        "x": "temperature_K",
+        "y": "poisoning_driving_force_kJ",
+        "description": "Compare oxygen reaction driving forces. These thermodynamic results are provisional.",
+        "files": [
+            "Reaction_stability/results/HEA_oxidation/HEA_oxidation_resistance.json",
+            "Reaction_stability/results/HEA_oxidation/HEA_oxidation_resistance.png",
+            "Reaction_stability/results/HEA_oxidation/phase_selection_probability_FeCrCoNi_O2_air.png"
+        ]
+    },
+    {
+        "title": "SQS quality",
+        "label": "CeHfSnTiZr oxide",
+        "x": "size",
+        "y": "rmse",
+        "description": "Compare correlation errors across candidate cells. Lower RMSE means a closer statistical match.",
+        "files": [
+            "SQS/examples/CeHfSnTiZr_O/sqs_quality_report.csv",
+            "SQS/examples/CeHfSnTiZr_O/plots/candidate_comparison.png",
+            "SQS/examples/CeHfSnTiZr_O/plots/mc_convergence.png",
+            "SQS/examples/CeHfSnTiZr_O/plots/structure.png"
+        ]
+    },
+    {
+        "title": "Surface adsorption",
+        "label": "O on FeCoCrNi (111)",
+        "x": "theta",
+        "y": "E_ads_avg_eV",
+        "description": "Compare adsorption energy at different surface coverages.",
+        "files": [
+            "Surface/examples/FeCoCrNi_FCC_111_O/data/coverage_energies.csv",
+            "Surface/examples/FeCoCrNi_FCC_111_O/figures/coverage.png",
+            "Surface/examples/FeCoCrNi_FCC_111_O/figures/cdd_slice.png",
+            "Surface/examples/FeCoCrNi_FCC_111_O/figures/screening.png"
+        ]
+    },
+    {
+        "title": "Battery voltage",
+        "label": "LiCoO₂ · r²SCAN",
+        "x": "x_to",
+        "y": "voltage_V",
+        "description": "Inspect voltage over lithium insertion intervals.",
+        "files": [
+            "Voltage_battery/examples/LiCoO2_r2scan/results/voltage_steps.csv",
+            "Voltage_battery/examples/LiCoO2_r2scan/results/voltage_profile.png",
+            "Voltage_battery/examples/LiCoO2_r2scan/results/voltage_capacity.png",
+            "Voltage_battery/examples/LiCoO2_r2scan/results/convex_hull.png"
+        ]
+    },
+    {
+        "title": "Interface adhesion",
+        "label": "Al / MgAl₂Cu",
+        "x": "gap_A",
+        "y": "work_of_adhesion_J_m2",
+        "description": "Compare work of adhesion across candidate interface spacings.",
+        "files": [
+            "interface/examples/Al_MgAl2Cu/data/adhesion_results_final.csv",
+            "interface/examples/Al_MgAl2Cu/figures/B1_gamma_surface.png",
+            "interface/examples/Al_MgAl2Cu/figures/B7_interlayer_relaxation.png"
+        ]
+    }
+]
+
+def q_series(spec, text):
+    import io
+    text = text.lstrip("\ufeff")
+    if spec["files"][0].endswith(".json"):
+        groups = [(str(r["name"]), r["temperature_profile"]) for r in json.loads(text)]
+    else:
+        groups = [("Results", csv.DictReader(io.StringIO(text)))]
+    series = []
+    count = 0
+    for name, rows in groups:
+        points = []
+        for row in rows:
+            count += 1
+            if count > 5000:
+                raise ValueError()
+            try:
+                x, y = float(row[spec["x"]]), float(row[spec["y"]])
+            except (ValueError, TypeError):
+                continue
+            if math.isfinite(x) and math.isfinite(y):
+                label = row.get("candidate") or row.get("defect_name") or row.get("run") or row.get("x_from") or ""
+                points.append([x, y, label])
+        if points:
+            series.append({"name": name, "points": sorted(points, key=lambda p: p[0])})
+    if not series:
+        raise ValueError()
+    return {"series": series, "skipped": count - sum(len(s["points"]) for s in series)}
+
+
 def create_app():
     password = os.environ.get("MASGENT_WEB_PASSWORD", "")
     secret = os.environ.get("MASGENT_WEB_SESSION_KEY", "")
@@ -328,6 +449,41 @@ def create_app():
             presets.append({"name": title, "values": converted})
         return presets
 
+    def q_examples_enabled():
+        return os.environ.get("MASGENT_Q_EXAMPLES_AUTHORIZED") == "1" and bool(os.environ.get("MASGENT_Q_INFINITE_TOKEN"))
+
+    @app.get("/api/q-results/<int:index>/<int:item>")
+    def q_results(index, item):
+        from flask import Response
+        try:
+            path = Q_RESULTS[index]["files"][item]
+        except IndexError:
+            abort(404)
+        token = os.environ.get("MASGENT_Q_INFINITE_TOKEN")
+        if not q_examples_enabled():
+            return {"error": "Private examples need Q_Infinite read access on the server. You can still open your own results."}, 503
+        try:
+            res = requests.get("https://api.github.com/repos/Songgy25/Q_Infinite/contents/" + path,
+                               params={"ref": Q_REV}, timeout=15, allow_redirects=False,
+                               headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github.raw+json"})
+            if res.status_code == 200 and (not item or res.content.startswith(b"\x89PNG\r\n\x1a\n")):
+                return Response(res.content, mimetype="image/png" if item else "text/plain")
+        except requests.RequestException:
+            pass
+        return {"error": "Example unavailable. Check repository access or retry later."}, 502
+
+    @app.post("/api/q-results/<int:index>")
+    def q_analyze(index):
+        if index >= len(Q_RESULTS):
+            abort(404)
+        data = request.get_json()
+        if not isinstance(data, dict) or not isinstance(data.get("text"), str) or len(data["text"]) > 2000000:
+            abort(400)
+        try:
+            return q_series(Q_RESULTS[index], data["text"])
+        except (ValueError, TypeError, AttributeError, KeyError, csv.Error, RecursionError):
+            return {"error": "No usable rows. Check the file format and required column names."}, 400
+
     @app.get("/api/catalog")
     def catalog():
         tools = []
@@ -344,6 +500,10 @@ def create_app():
                      min=field_bounds(tool, f)[0], max=field_bounds(tool, f)[1], required=f.spec.required)
                 for f in fields
             ]))
+        for i, spec in enumerate(Q_RESULTS):
+            tools.append(dict(**spec, qIndex=i, examplesEnabled=q_examples_enabled(), rev=Q_REV, id=f"q_result_{i}", group="Workflow results",
+                              page="qresults", section="Analyze outputs", runtime="Analysis", keywords=[],
+                              fields=[], presets=[], help="", cli=None, unavailable=None, local_unavailable=None))
         return {"tools": tools, "examples": examples_list}
 
     run_columns = ("run_id", "tool", "tool_title", "status", "created", "started", "ended",
@@ -545,8 +705,8 @@ def create_app():
             "storage_bytes": usage,
             "active_runs": len(manager.active_ids()),
             "run_counts": counts,
-            "tools_total": len(fields_by_tool),
-            "tools_available": sum(1 for tool in fields_by_tool if not page_locked(tool)),
+            "tools_total": len(fields_by_tool) + len(Q_RESULTS),
+            "tools_available": len(Q_RESULTS) + sum(1 for tool in fields_by_tool if not page_locked(tool)),
         }
 
     register_assistant(app, manager, storage)
