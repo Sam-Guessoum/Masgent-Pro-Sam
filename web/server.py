@@ -254,6 +254,37 @@ def q_series(spec, text):
     return {"series": series, "skipped": count - sum(len(s["points"]) for s in series)}
 
 
+def calculate_series(index, values):
+    if not isinstance(values, list) or len(values) != [3,3,2,2,4,4,3][index]:
+        raise ValueError()
+    if not all(type(v) in (float,int) and abs(v) <= 1e10 for v in values):
+        raise ValueError()
+    a,b,*rest = values
+    c = rest[0] if rest else 0
+    if index in (1,6) and c <= 0 and index != 3:
+        raise ValueError()
+    if index == 0:
+        if a <= 0 or b <= 0: raise ValueError()
+        return [[a*r, c + b*a*(r-1)**2/(2*160.2176634)] for r in [0.9+i/100 for i in range(21)]]
+    if index == 1:
+        if int(b) != b: raise ValueError()
+        return [[c*i/20,a+b*c*i/20] for i in range(21)]
+    if index == 2:
+        return [[t,a-t*b/1000] for t in range(300,1501,50)]
+    if index == 3:
+        if not (0 <= a <= 1 and -1 <= b <= 1): raise ValueError()
+        return [[i/20,abs((2*i/20-1)**2-b)] for i in range(21)] + [[a,abs((2*a-1)**2-b)]]
+    if index == 4:
+        n = values[3]
+        if n < 1 or int(n) != n: raise ValueError()
+        return [[n,(a-b)/n-c]]
+    if index == 5:
+        x = values[3]
+        if x <= 0: raise ValueError()
+        return [[x,-(b-a-x*c)/x]]
+    return [[c,(a-b)*16.02176634/c]]
+
+
 def create_app():
     password = os.environ.get("MASGENT_WEB_PASSWORD", "")
     secret = os.environ.get("MASGENT_WEB_SESSION_KEY", "")
@@ -449,8 +480,33 @@ def create_app():
             presets.append({"name": title, "values": converted})
         return presets
 
+    @app.post("/api/q-calculate/<int:index>")
+    def q_calculate(index):
+        if index >= len(Q_RESULTS):
+            abort(404)
+        data = request.get_json()
+        if not isinstance(data, dict): abort(400)
+        try:
+            points = calculate_series(index, data.get("values"))
+            if not all(math.isfinite(x) and math.isfinite(y) for x,y in points): raise ValueError()
+            return {"points": sorted(points)}
+        except (ValueError, ArithmeticError, TypeError):
+            return {"error":"Check the units, ranges and positive denominators in the inputs."},400
+
+    @app.post("/api/q-cell")
+    def q_cell():
+        data = request.get_json()
+        if not isinstance(data, dict) or not isinstance(data.get("upload"), str): abort(400)
+        structure, error = load_structure(data)
+        if error: return error
+        import numpy as np
+        a,b,_ = structure.lattice.matrix
+        return {"formula":structure.composition.formula, "volume":float(structure.volume),
+                "area":float(np.linalg.norm(np.cross(a,b))), "sites":len(structure),
+                "fractions":structure.composition.fractional_composition.get_el_amt_dict()}
+
     def q_examples_enabled():
-        return os.environ.get("MASGENT_Q_EXAMPLES_AUTHORIZED") == "1" and bool(os.environ.get("MASGENT_Q_INFINITE_TOKEN"))
+        return os.environ.get("MASGENT_Q_EXAMPLES_AUTHORIZED", "1") == "1" and bool(os.environ.get("MASGENT_Q_INFINITE_TOKEN"))
 
     @app.get("/api/q-results/<int:index>/<int:item>")
     def q_results(index, item):
@@ -461,7 +517,7 @@ def create_app():
             abort(404)
         token = os.environ.get("MASGENT_Q_INFINITE_TOKEN")
         if not q_examples_enabled():
-            return {"error": "Private examples need Q_Infinite read access on the server. You can still open your own results."}, 503
+            return {"error": "Example data is unavailable. You can still open your own results."}, 503
         try:
             res = requests.get("https://api.github.com/repos/Songgy25/Q_Infinite/contents/" + path,
                                params={"ref": Q_REV}, timeout=15, allow_redirects=False,
@@ -470,7 +526,7 @@ def create_app():
                 return Response(res.content, mimetype="image/png" if item else "text/plain")
         except requests.RequestException:
             pass
-        return {"error": "Example unavailable. Check repository access or retry later."}, 502
+        return {"error": "Example unavailable. Retry later."}, 502
 
     @app.post("/api/q-results/<int:index>")
     def q_analyze(index):
