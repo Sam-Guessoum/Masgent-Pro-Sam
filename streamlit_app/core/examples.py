@@ -21,7 +21,7 @@ STRUCTURES: dict[str, str] = {
     "Rock-salt NaCl": "structures/POSCAR_NaCl",
     "Rock-salt NiO": "structures/POSCAR_NiO",
     "Zinc-blende GaAs": "structures/POSCAR_GaAs",
-    "Rutile TiO2": "structures/POSCAR_TiO2",
+    "Anatase TiO2": "structures/POSCAR_TiO2",
     "MoS2": "structures/POSCAR_MoS2",
     "Perovskite LaCoO3": "structures/POSCAR_LaCoO3",
     "La2NiO4": "structures/POSCAR_La2NiO4",

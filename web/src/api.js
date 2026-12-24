@@ -9,6 +9,7 @@ export async function api(path, body) {
     const details = await response.json().catch(() => ({}));
     const error = new Error(details.error || messageFor(response.status));
     error.status = response.status;
+    error.prompt = details.prompt;
     throw error;
   }
   return response.json();

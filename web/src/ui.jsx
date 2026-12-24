@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { MAX_UPLOAD } from './api.js';
 
 /* ------------------------------------------------------------------ icons */
 const paths = {
@@ -142,6 +143,20 @@ export function StatusBadge({ status }) {
   </span>;
 }
 
+/** Expected finish of a run on this server, from how long earlier runs of the same tool took. */
+export function runEstimate(run, runs) {
+  const times = runs.filter(item => item.tool === run.tool && item.status === 'succeeded' && item.duration_s != null)
+    .map(item => item.duration_s).sort((a, b) => a - b);
+  if (!times.length) return 'No completion estimate yet: this tool has not finished a run here before.';
+  const usual = times[Math.floor(times.length / 2)];
+  const basis = `${times.length} earlier ${times.length === 1 ? 'run' : 'runs'} of this tool`;
+  if (run.status === 'queued' || !run.started) return `Should take about ${formatDuration(usual)} once it starts, going by ${basis}.`;
+  const left = usual - (Date.now() - new Date(run.started)) / 1000;
+  if (left <= 0) return `Taking longer than usual (about ${formatDuration(usual)}, going by ${basis}).`;
+  const finish = new Date(Date.now() + left * 1000).toLocaleTimeString(undefined, { timeStyle: 'short' });
+  return `Expected to finish around ${finish} (${formatDuration(left)} left), going by ${basis}.`;
+}
+
 export const runtimeLabels = { instant: 'Instant', seconds: 'Seconds', minutes: 'Minutes', long: 'Hours' };
 
 export function Skeleton({ lines = 3 }) {
@@ -217,6 +232,32 @@ export function useInterval(callback, delay) {
   }, [delay]);
 }
 
+export function DropZone({ accept, file, onFile, label, required }) {
+  const input = useRef(null);
+  const [drag, setDrag] = useState(false);
+  const [error, setError] = useState('');
+  const take = files => {
+    const chosen = files?.[0];
+    if (!chosen) return;
+    if (chosen.size > MAX_UPLOAD) { setError('Files must be 10 MB or smaller.'); return; }
+    setError('');
+    onFile(chosen);
+  };
+  if (file) return <div className="file-chip"><Icon name="file" size={16} /><span>{file.name}</span>
+    <small>{(file.size / 1024).toFixed(1)} KB</small>
+    <button type="button" className="icon-button" aria-label={'Remove ' + file.name}
+      onClick={() => { onFile(null); if (input.current) input.current.value = ''; }}><Icon name="close" size={14} /></button></div>;
+  return <>
+    <div className={'dropzone' + (drag ? ' dragging' : '')} role="button" tabIndex={0}
+      onClick={() => input.current?.click()} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); input.current?.click(); } }}
+      onDragOver={event => { event.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)}
+      onDrop={event => { event.preventDefault(); setDrag(false); take(event.dataTransfer.files); }}>
+      <Icon name="upload" size={18} /><span><strong>{label}</strong> — drop here or click to browse</span>
+      <input ref={input} type="file" accept={accept} hidden required={required} onChange={event => take(event.target.files)} />
+    </div>
+    {error && <small className="field-error">{error}</small>}
+  </>;
+}
 /** Summary tile used on the dashboard and the system page: icon, label, value and a short hint. */
 export function Stat({ icon, label, value, hint, onClick, live }) {
   const Tag = onClick ? 'button' : 'div';

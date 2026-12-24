@@ -1,0 +1,8 @@
+# Copy only the token (without quotes) to:
+#   common/.secrets/mp_api_key
+# Then run:
+#   chmod 600 common/.secrets/mp_api_key
+#
+# Alternatively export MP_API_KEY or set Q_INFINITE_MP_KEY_FILE to another
+# chmod-600 file outside this repository.
+

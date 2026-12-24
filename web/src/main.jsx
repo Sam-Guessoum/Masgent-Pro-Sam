@@ -8,6 +8,7 @@ import { Dashboard } from './pages/dashboard.jsx';
 import { ToolsPage } from './pages/tools.jsx';
 import { Library } from './pages/library.jsx';
 import { Assistant } from './pages/assistant.jsx';
+import { JobsPage } from './pages/jobs.jsx';
 import { SystemPage, HelpPage } from './pages/system.jsx';
 import { MaterialsExplorer } from './materials.jsx';
 import { AccountCard } from './account.jsx';
@@ -195,6 +196,8 @@ function Workspace({ signOut, sessionEnded, theme, toggleTheme, connection }) {
     page = <ToolsPage page={first || groups[0]?.page} toolId={second} />;
   } else if (section === 'results') {
     page = <Library runId={first} />;
+  } else if (section === 'jobs') {
+    page = <JobsPage key={first || ''} jobId={first} />;
   } else if (section === 'assistant') {
     page = <Assistant />;
   } else if (section === 'system') {
@@ -225,7 +228,8 @@ function Workspace({ signOut, sessionEnded, theme, toggleTheme, connection }) {
           {groups.map(group => <React.Fragment key={group.page}>{link('tools/' + group.page, group.title, groupIcons[group.page] || 'sparkle',
             <span className="nav-count">{group.tools.filter(tool => !tool.unavailable).length}</span>)}</React.Fragment>)}
           <p className="nav-heading">Workspace</p>
-          {link('results', 'Results library', 'folder', active ? <span className="nav-live">{active}</span> : null)}
+          {link('jobs', 'Job queue', 'clock', active ? <span className="nav-live">{active}</span> : null)}
+          {link('results', 'Results library', 'folder')}
           {link('assistant', 'AI assistant', 'chat')}
           {link('system', 'System status', 'gauge')}
           {link('help', 'Help & guide', 'help')}
@@ -243,7 +247,7 @@ function Workspace({ signOut, sessionEnded, theme, toggleTheme, connection }) {
             <Icon name="search" size={16} /><span>Search tools, pages and runs…</span><kbd>Ctrl K</kbd>
           </button>
           <div className="topbar-actions">
-            {active > 0 && <a className="live-chip" href="#/results"><span className="pulse-dot" />{active} active</a>}
+            <a className="btn btn-ghost btn-sm queue-button" href="#/jobs" aria-label="Job queue"><Icon name="clock" size={15} /> <span>Job queue</span></a>
             <button className="icon-button" onClick={toggleTheme} aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
               title="Toggle theme"><Icon name={theme === 'dark' ? 'sun' : 'moon'} /></button>
           </div>
@@ -263,7 +267,7 @@ function CommandPalette({ close, groups, runs, toggleTheme }) {
   const listRef = useRef(null);
   const items = useMemo(() => {
     const pages = [
-      ['Dashboard', 'home', ''], ['Materials explorer', 'atom', 'explorer'], ['Results library', 'folder', 'results'],
+      ['Dashboard', 'home', ''], ['Materials explorer', 'atom', 'explorer'], ['Job queue', 'clock', 'jobs'], ['Results library', 'folder', 'results'],
       ['AI assistant', 'chat', 'assistant'], ['System status', 'gauge', 'system'], ['Help & guide', 'help', 'help'],
     ].map(([label, icon, target]) => ({ label, icon, hint: 'Page', run: () => navigate(target) }));
     const tools = groups.flatMap(group => group.tools.map(tool => ({
@@ -302,6 +306,90 @@ function CommandPalette({ close, groups, runs, toggleTheme }) {
       </ul>
     </div>
   </div>;
+}
+
+function ToolForm({ tool, examples, material, submit }) {
+  const [values, setValues] = useState(() => Object.fromEntries(tool.fields.map(field => [
+    field.name, field.kind === 'structure' ? (material ? material : examples[0] || '') : field.default ?? '',
+  ])));
+  const [busy, setBusy] = useState(false);
+  const [uploads, setUploads] = useState({});
+  const [inputError, setInputError] = useState('');
+  const set = (name, value) => setValues(previous => ({ ...previous, [name]: value }));
+  const fields = tool.fields.filter(field => {
+    if (field.name === 'custom_kppa') return values.accuracy_level === 'Custom';
+    if (field.name === 'scale_factors' && 'task_type' in values) return values.task_type === 'eos';
+    if (['temperature', 'md_steps', 'md_timestep'].includes(field.name) && 'task_type' in values) return values.task_type === 'md';
+    if (['max_steps', 'fmax'].includes(field.name)) return values.task_type !== 'md';
+    if (field.name === 'kpoint_levels') return values.test_type !== 'encut';
+    if (field.name === 'encut_levels') return values.test_type !== 'kpoints';
+    return true;
+  });
+
+  async function run(event) {
+    event.preventDefault();
+    setInputError('');
+    setBusy(true);
+    try {
+      const params = Object.fromEntries(await Promise.all(fields.map(async field => {
+      const file = uploads[field.name];
+      if (file) return [field.name, { filename: file.name, upload: await encodeFile(file) }];
+      let value = values[field.name];
+      if (field.kind === 'miller' && !Array.isArray(value)) value = value.trim().split(/\s+/).map(Number);
+      if (['list_float', 'list_int'].includes(field.kind) && !Array.isArray(value)) value = value.trim().split(/[\s,]+/).map(Number);
+      if (['int', 'float', 'number'].includes(field.type) && value !== '') value = Number(value);
+      return [field.name, value];
+      })));
+      await submit(params);
+    } catch (error) { setInputError(error.message); }
+    finally { setBusy(false); }
+  }
+
+  return <form className="panel tool-form" onSubmit={run}>
+    <div className="fields">{fields.map(field => {
+      const value = values[field.name];
+      const options = field.kind === 'structure' ? (material && !examples.includes(material) ? [material, ...examples] : examples) : field.options;
+      let control;
+      if (field.kind === 'folder') {
+        control = null;
+      } else if (options) {
+        control = <select value={value} required={!uploads[field.name]} disabled={Boolean(uploads[field.name])} onChange={event => set(field.name, event.target.value)}>
+          <option value="" disabled>Choose an option</option>
+          {options.map(option => <option key={option} value={option}>{option === material && !examples.includes(option) ? option.slice(option.indexOf(':') + 1) + ' · Imported crystal' : field.labels?.[option] ?? option}</option>)}
+        </select>;
+      } else if (field.type === 'bool') {
+        control = <input type="checkbox" checked={Boolean(value)} onChange={event => set(field.name, event.target.checked)} />;
+      } else {
+        const numeric = ['int', 'float', 'number'].includes(field.type);
+        control = <input type={numeric ? 'number' : 'text'} required min={field.min ?? undefined}
+          max={field.max ?? undefined} step={field.type === 'int' ? 1 : 'any'}
+          value={Array.isArray(value) ? value.join(' ') : value}
+          onChange={event => set(field.name, event.target.value)} />;
+      }
+      const accept = { structure: '.cif,.vasp,.poscar,.contcar,*', folder: '.zip', csv: '.csv' }[field.kind];
+      return <div key={field.name} className="tool-field">
+        {control && <label>{field.label}{control}</label>}
+        {accept && <label>{field.kind === 'folder' ? field.label + ' (ZIP)' : 'Or upload ' + field.label.toLowerCase()}
+          <input type="file" accept={accept} required={field.kind === 'folder'} onChange={event => {
+            const file = event.target.files[0];
+            setUploads(current => ({ ...current, [field.name]: file }));
+          }} />
+        </label>}
+      </div>;
+    })}</div>
+    {inputError && <p className="error" role="alert">{inputError}</p>}
+    <button className="primary" disabled={busy}>{busy ? 'Submitting…' : 'Run tool'}</button>
+  </form>;
+}
+
+function encodeFile(file) {
+  if (file.size > 10 * 1024 * 1024) throw new Error('Each upload must be 10 MB or smaller.');
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(',')[1]);
+    reader.onerror = () => reject(new Error('Could not read ' + file.name + '.'));
+    reader.readAsDataURL(file);
+  });
 }
 
 createRoot(document.getElementById('root')).render(<ToastProvider><App /></ToastProvider>);

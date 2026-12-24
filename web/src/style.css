@@ -1194,3 +1194,72 @@ input:hover:not(:focus):not(:disabled), select:hover:not(:focus):not(:disabled),
   background: var(--surface); color: var(--text-2); font-family: var(--mono); font-size: .7rem; line-height: 1.35; text-align: center; }
 @media (max-width: 640px) { .iv-hint { display: none; } .iv-meta { display: none; } .iv-backdrop { padding: 0; } .iv { border-radius: 0; } }
 @media (prefers-reduced-motion: reduce) { .iv, .iv-backdrop { animation: none; } .iv-img.is-animated { transition: opacity var(--med); } }
+
+/* ==========================================================================
+   Partner features (react-workspace / zack): job queue, cluster jobs, AIMD, NEB,
+   all-sources search. Added as-is; the existing look above is unchanged.
+   ========================================================================== */
+.merged-row { align-items: flex-start; }
+.merged-row .merged-name { display: grid; gap: .1rem; min-width: 4.5rem; overflow: visible; color: inherit; font-size: inherit; }
+.merged-row .merged-sources { justify-content: flex-end; gap: .25rem; overflow: visible; white-space: normal; }
+.merged-row .merged-sources .chip { font-size: .7rem; padding: .12rem .45rem; color: var(--text-2); }
+.merged-row[aria-pressed=true] .merged-sources .chip { background: var(--surface); }
+.merged-detail { display: grid; gap: 1rem; align-content: start; min-width: 0; }
+.record-choice { display: grid; gap: .6rem; }
+.record-choice label { display: grid; gap: .35rem; font-weight: 600; font-size: .88rem; }
+.record-choice select { width: 100%; }
+.link-button { background: none; border: 0; padding: 0; color: var(--accent-text); text-decoration: underline; font: inherit; cursor: pointer; }
+.aimd-section { border: 0; margin: 0; padding: 1.1rem 0 0; border-top: 1px solid var(--border); min-width: 0; display: grid; gap: .8rem; }
+.aimd-section legend { float: left; width: 100%; padding: 0; font-weight: 700; }
+.aimd-section > .muted { font-size: .84rem; margin-top: -.5rem; }
+.aimd-defect { display: grid; grid-template-columns: 1.2fr .8fr 1fr 1.2fr auto; gap: .5rem; align-items: center; }
+.aimd-advanced { border-top: 1px solid var(--border); padding-top: 1.1rem; }
+.aimd-advanced summary { cursor: pointer; font-weight: 700; }
+.aimd-advanced[open] summary { margin-bottom: 1rem; }
+.aimd-review-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .8rem; }
+.aimd-review-head > div:first-child { display: flex; align-items: center; gap: .6rem; }
+.aimd-file { margin: .6rem 0 .4rem; max-height: 20rem; }
+.aimd-sites, .alert ul { margin: .3rem 0 0; padding-left: 1.1rem; font-size: .86rem; }
+.alert ul { margin: 0; }
+.aimd-jobs { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .4rem; }
+.aimd-job { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .6rem .8rem; text-align: left;
+  color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; font: inherit; }
+.aimd-job:hover { border-color: var(--accent); }
+.aimd-job small { display: block; color: var(--text-3); }
+@media (max-width: 640px) { .aimd-defect { grid-template-columns: 1fr 1fr; } }
+.stack > .section-head { margin-bottom: 0; }
+@media (max-width: 640px) { .queue-button span { display: none; } .search-trigger { min-width: 0; } }
+.job-live { display: grid; gap: .8rem; padding: .9rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
+.job-live > div > small { display: block; color: var(--text-3); }
+.job-live > div > strong { font-size: 1.1rem; }
+.job-live p { font-size: .84rem; margin: .15rem 0 0; }
+.job-runs { list-style: none; margin: 0; padding: 0; display: grid; gap: .7rem; }
+.job-runs li { display: grid; grid-template-columns: 9rem 1fr auto; gap: .15rem .8rem; align-items: center; font-size: .84rem; font-variant-numeric: tabular-nums; }
+.job-runs li small { grid-column: 2 / -1; color: var(--text-3); }
+.job-runs progress { width: 100%; height: .5rem; accent-color: var(--accent); }
+.queue-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 1.2rem; }
+.queue-item { display: grid; gap: .6rem; }
+.queue-table { overflow-x: auto; }
+.queue-table .calculation-table { text-align: left; }
+@media (max-width: 640px) { .job-runs li { grid-template-columns: 1fr auto; } .job-runs progress, .job-runs li small { grid-column: 1 / -1; } }
+.queue-runs .recent-title small { white-space: normal; }
+.btn-danger-text { color: var(--danger); }
+.btn-danger-text:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.job-actions { align-items: center; }
+.files-title { margin: 0 0 .5rem; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.job-runs li.stage-complete strong, .job-runs li.stage-waiting strong { font-weight: 600; }
+.job-runs li.stage-waiting { color: var(--text-3); }
+.job-runs li[class^="stage-"] { grid-template-columns: 1fr; }
+.job-runs li[class^="stage-"] small { grid-column: 1; }
+.job-files h4 { margin: .2rem 0 .5rem; font-size: .9rem; }
+.figure-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: .6rem; }
+.figure-grid button { display: grid; gap: .3rem; width: 100%; padding: .4rem; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); cursor: pointer; text-align: left; color: inherit; }
+.figure-grid button:hover { border-color: var(--accent); }
+.figure-grid img { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #fff; border-radius: 6px; }
+.figure-grid span { font-size: .72rem; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-table td:first-child { word-break: break-all; }
+.file-table td:nth-child(2), .file-table td:nth-child(3) { white-space: nowrap; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.file-image { max-width: 100%; max-height: 75vh; display: block; margin: 0 auto; background: #fff; border-radius: 8px; }
+.file-text { max-height: 70vh; }
+.job-files .queue-table { max-height: 28rem; overflow: auto; }

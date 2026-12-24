@@ -43,7 +43,7 @@ export function Dashboard() {
       <Stat icon="sparkle" label="Tools available" value={`${available}/${catalog.tools.length}`} hint="Enabled on this server" />
       <Stat icon="folder" label="Total runs" value={runs.length} hint="Stored in the results library" onClick={() => navigate('results')} />
       <Stat icon="check" label="Completed" value={succeeded} hint={runs.length ? `${Math.round(succeeded / runs.length * 100)}% success rate` : 'No runs recorded'} />
-      <Stat icon="clock" label="In progress" value={active} hint={active ? 'Running or queued' : 'Queue idle'} live={active > 0} onClick={() => navigate('results')} />
+      <Stat icon="clock" label="In progress" value={active} hint={active ? 'Running or queued' : 'Queue idle'} live={active > 0} onClick={() => navigate('jobs')} />
     </section>
 
     <section>

@@ -4,7 +4,19 @@ import { CrystalPreview } from './materials.jsx';
 import { ImageViewer } from './imageViewer.jsx';
 
 const encoded = name => name.split('/').map(encodeURIComponent).join('/');
-const dataFile = /\.csv$|(?:^|\/)(?:elastic_constants\.txt|masgent_mlps_(?:md|single)\.log)$/i;
+const dataFile = /\.csv$|(?:^|\/)(?:elastic_constants\.txt|masgent_mlps_(?:md|single|eos_[^/]+|elastic_[^/]+)\.log)$/i;
+const outputTitles = {
+  'relaxation_convergence.png': 'Geometry relaxation · energy and force convergence',
+  'elastic_tensor.png': 'Elastic tensor heatmap (GPa)',
+  'eos_curve.png': 'Equation of state · calculated points and fitted curve',
+  'md_log.png': 'Molecular dynamics · energy and temperature',
+  'eos_cal.csv': 'Calculated energy–volume points',
+  'eos_fit.csv': 'Fitted equation-of-state curve',
+  'elastic_constants.txt': 'Elastic tensor and moduli',
+  'masgent_mlps_single.log': 'Geometry relaxation convergence',
+  'masgent_mlps_md.log': 'Molecular dynamics time series',
+};
+const outputTitle = path => outputTitles[path.split('/').pop()] || path.split('/').pop().replaceAll('_', ' ');
 const structureFile = /(?:^|\/)(?:POSCAR|CONTCAR)(?:_[^/]+)?$|\.(?:vasp|poscar|cif)$/i;
 const structureRank = file => (/CONTCAR/i.test(file) ? 0 : /equilibrium|supercell|slab|interface|defect/i.test(file) ? 1 : /(^|\/)POSCAR$/.test(file) ? 2 : 3);
 const SUPERSCRIPT = { '-': '⁻', 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹' };
@@ -52,7 +64,7 @@ export function CalculationResults({ run, api, onError }) {
   return <div className="calculation-results">
     {activeStructure && <div className="structure-block">
       {structures.length > 1 && <label className="field">Crystal structure<select value={activeStructure} onChange={event => setPickedStructure(event.target.value)}>
-        {structures.map(file => <option key={file} value={file}>{file}</option>)}</select></label>}
+        {structures.map(file => <option key={file} value={file}>{outputTitle(file)}</option>)}</select></label>}
       <CrystalPreview key={activeStructure} endpoint={`/runs/${encodeURIComponent(run.run_id)}/structure/${encoded(activeStructure)}`} api={api} onError={onError} />
     </div>}
     {metrics.length > 0 && <div className="metric-grid">{metrics.map(([name, value], i) =>
@@ -67,7 +79,7 @@ export function CalculationResults({ run, api, onError }) {
     {active && <div className="dataset-block">
       <div className="dataset-head">
         <label className="field">Calculation data<select value={active} onChange={event => setPicked(event.target.value)}>
-          {datasets.map(file => <option key={file} value={file}>{file}</option>)}
+          {datasets.map(file => <option key={file} value={file}>{outputTitle(file)}</option>)}
         </select></label>
         <a className="btn btn-ghost btn-sm" href={`${base}/files/${encoded(active)}`}><Icon name="download" size={14} /> Source file</a>
       </div>
