@@ -67,7 +67,86 @@ const AIMD_TOOL = 'generate_vasp_workflow_of_aimd';
 // Tools whose page can also build a job and submit it to the cluster.
 const CLUSTER_PANELS = { [AIMD_TOOL]: AimdPanel, generate_vasp_workflow_of_neb: NebPanel };
 
+const qLinks = {
+  generate_surface_slab_from_poscar: 4, generate_interface_from_poscars: 6, generate_sqs_from_poscar: 3,
+  generate_vasp_poscar_with_vacancy_defects: 1, generate_vasp_poscar_with_interstitial_defects: 1,
+  generate_vasp_poscar_with_substitution_defects: 1,
+  generate_vasp_workflow_of_eos: 0, analyze_vasp_workflow_of_eos: 0,
+  generate_vasp_workflow_of_elastic_constants: 0, analyze_vasp_workflow_of_elastic_constants: 0,
+};
+
+function QResults({ tool }) {
+  const { catalog } = useWorkspace();
+  const index = tool.qIndex ?? qLinks[tool.id];
+  const spec = catalog.tools.find(t => t.qIndex === index);
+  const [figure, choose] = useState(tool.id.includes('elastic_constants') ? 3 : 1);
+  const [failed, fail] = useState(false);
+  const [result, show] = useState(null);
+  const [error, warn] = useState('');
+  const [busy, wait] = useState(false);
+  const [group, select] = useState(0);
+  const path = '/q-results/' + index;
+  const repo = "https://github.com/Songgy25/Q_Infinite/blob/" + spec.rev + "/";
+  const image = './api' + path + '/' + figure;
+  const json = spec.files[0].endsWith('.json');
+  async function read(file) {
+    wait(true); warn(''); show(null); select(0);
+    try {
+      if (file && file.size > 2000000) throw Error('Select a file under 2 MB.');
+      let text;
+      if (file) text = await file.text();
+      else {
+        const response = await fetch('./api' + path + '/0');
+        if (!response.ok) throw Error((await response.json()).error);
+        text = await response.text();
+      }
+      show({ ...await api(path, { text }), source: file ? file.name : spec.files[0].split('/').pop() });
+    } catch (e) { warn(e.message); } finally { wait(false); }
+  }
+  const points = result?.series[group].points || [];
+  const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+  const scale = (arr, size) => {
+    const low = Math.min(...arr), range = Math.max(...arr) - low;
+    return v => range ? size * ((v - low) / range) : size / 2;
+  };
+  const x = scale(xs, 440), y = scale(ys, 165);
+  return <details className="card inset" open={tool.qIndex != null || !!tool.unavailable}>
+    <summary><strong>Examples · {spec.label}</strong></summary>
+    <div className="stack">
+      <div className="presets">{spec.files.slice(1).map((f,i) =>
+        <button type="button" className="preset" key={f} aria-pressed={figure === i+1}
+          onClick={() => { choose(i+1); fail(false); }}>{f.split('/').pop().replace('.png','').replaceAll('_',' ')}</button>)}</div>
+      {!spec.examplesEnabled ? <p><a href={repo + spec.files[figure]} target="_blank" rel="noreferrer">Open selected figure on GitHub ↗</a> · Repository access required</p> : failed ? <p role="status">Private figure unavailable. Check server access to Q_Infinite.</p> :
+        <a href={image} target="_blank" rel="noreferrer"><img key={image} alt={spec.label} width="100%" loading="lazy" src={image} onError={() => fail(true)} /></a>}
+      <small><a href={'https://github.com/Songgy25/Q_Infinite/tree/' + spec.rev + '/' + spec.files[0].split('/')[0]} target="_blank" rel="noreferrer">Q_Infinite · {spec.rev.slice(0,7)}</a></small>
+      <p>Plot {spec.y} against {spec.x} from {json ? 'a JSON array with name and temperature_profile for each reaction' : 'a CSV with these column names'}.</p>
+      {!spec.examplesEnabled ? <a href={repo + spec.files[0]} target="_blank" rel="noreferrer">Open example data on GitHub ↗</a> : <button type="button" className="btn" disabled={busy} onClick={() => read(null)}>{busy ? 'Reading…' : 'Analyze example'}</button>}
+      <label>Analyze your results on this server <input type="file" disabled={busy} accept={json ? '.json' : '.csv'}
+        onChange={e => { const f=e.target.files[0]; if(f) read(f); e.target.value=''; }} /></label>
+      {error && <p role="alert">{error}</p>}
+      {result && <>
+        <strong>{result.source} · {points.length} points · {result.skipped} skipped overall</strong>
+        {json && <label>Reaction <select value={group} onChange={e=>select(Number(e.target.value))}>{result.series.map((s,i)=><option key={i} value={i}>{s.name}</option>)}</select></label>}
+        <svg viewBox="0 0 520 245" role="img" aria-label={spec.y+' versus '+spec.x}>
+          <path d="M45 30 V195 H485" fill="none" stroke="currentColor"/>
+          <text x="45" y="17" fill="currentColor" fontSize="12">{spec.y} · {Math.min(...ys)} to {Math.max(...ys)}</text>
+          {points.map(([a,b,id],i)=><circle key={i} cx={45+x(a)} cy={195-y(b)} r="3" fill="var(--accent)"><title>{id} ({a}, {b})</title></circle>)}
+          <text x="265" y="225" textAnchor="middle" fill="currentColor" fontSize="12">{spec.x} · {Math.min(...xs)} to {Math.max(...xs)}</text>
+        </svg>
+        <details><summary>View data</summary><div style={{maxHeight:300,overflow:'auto'}}><table><thead><tr><th>Record / start</th><th>{spec.x}</th><th>{spec.y}</th></tr></thead>
+          <tbody>{points.map(([a,b,id],i)=><tr key={i}><td>{id}</td><td>{a}</td><td>{b}</td></tr>)}</tbody></table></div></details>
+      </>}
+    </div>
+  </details>;
+}
+
 function ToolPanel({ tool }) {
+  if (tool.qIndex != null) return <section className="tool-panel card stack"><h2>{tool.title}</h2><p>{tool.description}</p><QResults tool={tool} /></section>;
+  return <StandardTool tool={tool} />;
+}
+
+function StandardTool({ tool }) {
+  const catalogHasResults = useWorkspace().catalog.tools.some(t => t.qIndex != null);
   const [showHelp, setShowHelp] = useState(false);
   const [filesOnly, setFilesOnly] = useState(false);
   const ClusterPanel = CLUSTER_PANELS[tool.id];
@@ -96,7 +175,7 @@ function ToolPanel({ tool }) {
     {tool.unavailable && tool.id === 'generate_vasp_poscar' ? <div className="card inset"><ApiKeyForm /></div> : null}
     {tool.unavailable && tool.id !== 'generate_vasp_poscar' ? <div className="alert alert-warning"><Icon name="alert" size={18} />
       <div><strong>This tool needs server setup.</strong><p>{tool.unavailable}</p><a href="#/system">Check system status</a></div></div> : null}
-    <ReferenceFigures tool={tool} />
+    {qLinks[tool.id] != null && catalogHasResults ? <QResults tool={tool} /> : <ReferenceFigures tool={tool} />}
     {tool.id === "run_simulation_using_mlps" && <MlpBenchmark />}
     {onCluster ? <ClusterPanel /> : !tool.unavailable && <ToolForm tool={tool} />}
   </section>;
