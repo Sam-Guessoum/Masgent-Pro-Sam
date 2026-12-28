@@ -117,14 +117,54 @@ function Chart({points,title,x,y}) {
   </div>;
 }
 
+function EnergyPanel({file}) {
+  const [result,set]=useState(null),[error,warn]=useState(''),[busy,wait]=useState(false);
+  async function execute(mode,csv){
+    wait(true);warn('');
+    try {
+      if(csv){
+        if(csv.size>100000) throw Error('Select the energies.csv produced by your job.');
+        const [header,...lines]=(await csv.text()).trim().split(/\r?\n/);
+        const points=lines.map(line=>line.split(',').map(v=>v.trim()?Number(v):NaN));
+        if(header!=='volume_A3,energy_eV'||![1,5].includes(points.length)||points.some(p=>p.length!==2||!p.every(Number.isFinite)||p[0]<=0))
+          throw Error('Expected a complete single-point or five-volume energies.csv.');
+        set({title:'VASP · imported PBE energies',points});
+      } else {
+        const data=await api('/cell-energy',{mode,filename:file.name,upload:await encodeFile(file)});
+        if(data.reason) throw Error(data.reason);
+        if(data.script) saveText('masgent-'+mode+'.slurm',data.script,'text/plain');
+        else set({title:'EMT · estimated energy',points:data.points});
+      }
+    }catch(e){warn(e.message);}finally{wait(false);}
+  }
+  return <section className="card inset stack">
+    <strong>Structure energy</strong>
+    <p>Upload a crystal above to compute energies at fixed atomic positions. Compare energies only within the same method and composition.</p>
+    <button className="btn btn-primary" type="button" disabled={!file||busy} onClick={()=>execute('emt')}>Instant · scan five volumes</button>
+    <small>Effective medium theory for Al, Cu, Ag, Au, Ni, Pd and Pt · up to 64 atoms. Screening estimate only.</small>
+    <details><summary>Advanced · VASP on Turing</summary>
+      <p>Download a Slurm script. Review the PBE settings before running. These nonmagnetic static calculations use default elemental potentials, a 520 eV cutoff and 0.3 Å⁻¹ k-point spacing. Check convergence and spin requirements for your system.</p>
+      <div className="presets">{['static','scan'].map(mode=><button type="button" className="preset" key={mode} disabled={busy||!file} onClick={()=>execute(mode)}>Download {mode==='static'?'single point':'five-volume scan'}</button>)}</div>
+      <p>Upload the script through <a href="https://ondemand.turing.wpi.edu/" target="_blank" rel="noreferrer">WPI OnDemand</a>. In its directory run <code>sbatch masgent-scan.slurm</code> or <code>sbatch masgent-static.slurm</code>. The script uses $HOME/PBE54 or VASP_PP_PATH and requests four tasks for 30 minutes. Monitor with <code>squeue --me</code>.</p>
+      <p>After completion download energies.csv from the pbe-JOBID folder. Import it below to plot the results.</p>
+    </details>
+    <button type="button" className="btn" disabled={busy} onClick={()=>{warn('');set({title:'Example · Al₄ · VASP PBE · Turing 2869639',points:[[61.93,-14.98982695],[63.91,-15.04208251],[65.89,-15.06366937],[67.86,-15.05615924],[69.84,-15.02245527]]});}}>View aluminum VASP example</button>
+    <label>Import energies.csv <input type="file" accept=".csv" disabled={busy} onChange={e=>{const f=e.target.files[0];if(f)execute('',f);e.target.value='';}}/></label>
+    {busy && <p role="status">Processing…</p>}{error && <p role="alert">{error}</p>}
+    {result && <><Chart {...result} x="Cell volume (Å³)" y="Cell energy (eV)"/>
+      <table><thead><tr><th>Å³</th><th>eV</th></tr></thead><tbody>{result.points.map(([v,e],i)=><tr key={i}><td>{v.toFixed(4)}</td><td>{e.toFixed(6)}</td></tr>)}</tbody></table></>}
+  </section>;
+}
+
 function Calculator({index}) {
+  const [crystal,setCrystal]=useState(null);
   const [title,x,y,fields,defaults,help]=models[index];
   const [values,set]=useState(defaults), [points,plot]=useState(null), [error,warn]=useState(''), [cell,load]=useState(null), [busy,wait]=useState(false);
   function update(i,v){set(values.map((a,j)=>i===j?v:a));plot(null);warn('');}
   async function run(file){
     wait(true);warn('');plot(null);
     try {
-      if(file){load(null);load(await api('/q-cell',{filename:file.name,upload:await encodeFile(file)}));}
+      if(file){setCrystal(null);load(null);load(await api('/q-cell',{filename:file.name,upload:await encodeFile(file)}));setCrystal(file);}
       else plot((await api('/q-calculate/'+index,{values:values.map(Number)})).points);
     } catch(e){warn(e.message);} finally {wait(false);}
   }
@@ -137,6 +177,7 @@ function Calculator({index}) {
       {index===6 && <button type="button" onClick={()=>update(2,cell.area)}>Use one face</button>}
       {index===3 && Object.entries(cell.fractions).map(([el,v])=><button type="button" key={el} onClick={()=>update(0,v)}>Use {el} fraction</button>)}
     </div>}
+    <EnergyPanel key={crystal ? crystal.name+crystal.lastModified : "empty"} file={crystal}/>
     <small>Illustrative starting values · replace with your inputs</small>
     <form className="stack" onSubmit={e=>{e.preventDefault();run();}}>
       {fields.split('|').map((f,i)=><label key={f}>{f} <input type="number" step="any" required disabled={busy} value={values[i]} onChange={e=>update(i,e.target.value)}/></label>)}
