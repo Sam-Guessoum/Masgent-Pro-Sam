@@ -285,6 +285,82 @@ def calculate_series(index, values):
     return [[c,(a-b)*16.02176634/c]]
 
 
+def static_script(poscar, elements, scan):
+    if not elements or any(not re.fullmatch("[A-Z][a-z]?", e) for e in elements):
+        raise ValueError("Invalid element label")
+    return r"""#!/bin/bash -l
+#SBATCH -J MASGent_PBE
+#SBATCH -p short
+#SBATCH --constraint=6767P|6254|EPYC-9654|H100|H200|V100|L40S
+#SBATCH -N 1
+#SBATCH -n 4
+#SBATCH -t 00:30:00
+set -eo pipefail
+umask 077
+runner=$(command -v srun)
+module load vasp/6.2.1_yzhong/intel
+root="${VASP_PP_PATH:-$HOME/PBE54}"
+mkdir "pbe-$SLURM_JOB_ID"
+cd "pbe-$SLURM_JOB_ID"
+echo @DATA@ | base64 -d > input
+for el in @LABELS@; do
+  file="$root/$el/POTCAR"
+  test -r "$file" && head -1 "$file" | grep -q PAW_PBE || { echo "Missing PBE potential for $el"; exit 1; }
+  cat "$file" >> POTCAR
+done
+echo volume_A3,energy_eV > energies.csv
+for ratio in @RATIOS@; do
+  mkdir "$ratio"
+  cd "$ratio"
+  ln -s ../POTCAR .
+  awk -v r="$ratio" 'NR==2 {$0=sprintf("%.14f",r^(1/3))} {print}' ../input > POSCAR
+  cat > INCAR <<'PARAM'
+PREC = Accurate
+ENCUT = 520
+EDIFF = 1E-6
+NELM = 100
+ISMEAR = 0
+SIGMA = 0.05
+KSPACING = 0.3
+KGAMMA = .TRUE.
+NSW = 0
+LCHARG = .FALSE.
+LWAVE = .FALSE.
+PARAM
+  "$runner" --mpi=pmi2 vasp_std > vasp.out
+  grep -qi 'aborting loop because EDIFF is reached' OUTCAR || { echo "Check electronic convergence"; exit 2; }
+  awk '/volume of cell :/{v=$NF} /energy  without entropy/{e=$NF} END {if(!v || e=="")exit 3; print v "," e}' OUTCAR >> ../energies.csv
+  cd ..
+done
+cat energies.csv
+""".replace("@DATA@", base64.b64encode(poscar.encode()).decode()).replace(
+        "@LABELS@", " ".join(elements)).replace("@RATIOS@", "0.94 0.97 1 1.03 1.06" if scan else "1")
+
+
+def screen_cell(structure):
+    from ase.calculators.emt import EMT
+    from pymatgen.io.ase import AseAtomsAdaptor
+    import numpy as np
+    atoms = AseAtomsAdaptor.get_atoms(structure)
+    if not set(atoms.get_chemical_symbols()) <= set("Al Cu Ag Au Ni Pd Pt".split()):
+        return {"reason": "EMT supports Al, Cu, Ag, Au, Ni, Pd and Pt here."}
+    if len(atoms) > 64 or atoms.get_volume()/len(atoms) < 4 or min(atoms.cell.lengths()) < 2:
+        return {"reason": "Use up to 64 sites, at least 4 Å³ per atom and lattice lengths of 2 Å or more."}
+    if min(atoms.get_volume()/np.linalg.norm(np.cross(atoms.cell[i-1],atoms.cell[i-2])) for i in range(3)) < 1.5:
+        return {"reason": "Cell too narrow for screening."}
+    if len(atoms)>1 and min(atoms.get_all_distances(mic=True)[np.triu_indices(len(atoms),1)]) < 1:
+        return {"reason": "Check overlapping sites."}
+    points = []
+    for ratio in (0.94,0.97,1.,1.03,1.06):
+        trial = atoms.copy()
+        trial.set_cell(atoms.cell * ratio**(1/3), scale_atoms=True)
+        trial.calc = EMT()
+        energy = float(trial.get_potential_energy())
+        if not math.isfinite(energy): raise ValueError()
+        points.append([float(trial.get_volume()),energy])
+    return {"points":points}
+
+
 def create_app():
     password = os.environ.get("MASGENT_WEB_PASSWORD", "")
     secret = os.environ.get("MASGENT_WEB_SESSION_KEY", "")
@@ -492,6 +568,25 @@ def create_app():
             return {"points": sorted(points)}
         except (ValueError, ArithmeticError, TypeError):
             return {"error":"Check the units, ranges and positive denominators in the inputs."},400
+
+    @app.post("/api/cell-energy")
+    def cell_energy():
+        from pymatgen.io.vasp import Poscar
+        data = request.get_json()
+        if not isinstance(data,dict) or not isinstance(data.get("filename"),str) or not isinstance(data.get("upload"),str):
+            abort(400)
+        structure,error = load_structure(data)
+        if error: return error
+        if not structure.is_ordered or len(structure)>128 or structure.volume <= 0:
+            return {"error":"Use an ordered periodic cell of up to 128 sites."},400
+        try:
+            if data.get("mode") == "emt":
+                return screen_cell(structure)
+            if data.get("mode") not in ("static","scan"): abort(400)
+            pos = Poscar(structure.get_sorted_structure())
+            return {"script": static_script(pos.get_str(direct=True), pos.site_symbols, data["mode"]=="scan")}
+        except (ValueError,ArithmeticError,RuntimeError,KeyError):
+            return {"error":"Check the crystal geometry and element labels."},422
 
     @app.post("/api/q-cell")
     def q_cell():
