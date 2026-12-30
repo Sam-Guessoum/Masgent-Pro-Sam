@@ -7,6 +7,80 @@ import { CrystalPreview } from '../materials.jsx';
 import { EmptyState, Icon, Skeleton, StatusBadge, formatDate, formatDuration, navigate, runEstimate, useInterval, useToast } from '../ui.jsx';
 import { prefillTool } from './tools.jsx';
 
+import { FileResult, RunGallery, Incoming } from './dashboard.jsx';
+
+function ClusterOutput({base,row}){
+  const [file,set]=useState(null),[error,warn]=useState('');
+  const url='/api'+base+'/file?path='+encodeURIComponent(row.path);
+  useEffect(()=>{
+    const controller=new AbortController();
+    fetch(url,{signal:controller.signal}).then(r=>{
+      if(!r.ok)throw Error('Output unavailable. Check the cluster connection.');
+      return r.blob();
+    }).then(blob=>{
+      if(!controller.signal.aborted)set(new File([blob],row.path.split('/').pop()));
+    }).catch(e=>{if(!controller.signal.aborted)warn(e.message);});
+    return ()=>controller.abort();
+  },[url]);
+  return <div className="stack"><small>{row.path}</small>
+    {error?<p role="alert">{error}</p>:file?<FileResult file={file}/>:<p>Opening output…</p>}
+  </div>;
+}
+
+function ClusterLibrary(){
+  const [queue,setQueue]=useState(null),[sync,setSync]=useState(null);
+  const [job,choose]=useState(''),[listing,setListing]=useState(null),[error,warn]=useState('');
+  const [page,setPage]=useState(0);
+  useEffect(()=>{
+    let active=true,timer;
+    async function refresh(){
+      try{
+        const [q,s]=await Promise.all([api('/cluster/queue'),api('/turing/results')]);
+        if(!active)return;
+        const jobs=q.connected?q.items.filter(j=>j.username===q.username&&j.remote_dir&&['submitted','unknown','cancelled','failed'].includes(j.status)):[];
+        setQueue({...q,items:jobs});setSync(s);
+        const current=jobs.find(j=>j.id===job)||jobs[0];
+        if(!current)setListing(null);
+        else{
+          const base='/cluster/jobs/'+encodeURIComponent(current.id);
+          const data=await api(base+'/files');
+          if(!active)return;
+          setListing({base,id:current.id,...data});
+        }
+        warn(q.error||'');
+      }catch(e){if(active){warn(e.message);setListing(null);setSync(null);}}
+      finally{if(active)timer=setTimeout(refresh,30000);}
+    }
+    refresh();
+    return ()=>{active=false;clearTimeout(timer);};
+  },[job]);
+  const files=(listing?.files||[]).filter(f=>! /POTCAR/i.test(f.path)&&/(?:\.(?:csv|tsv|json|png|jpe?g|webp|txt|out|log|pdf)|(?:^|\/)OSZICAR(?:\.\d+)?)$/i.test(f.path));
+  const start=page*6<files.length?page*6:0;
+  return <section className="card inset stack">
+    <div className="section-head"><h2>Turing outputs</h2><a href="#/jobs">Job queue</a></div>
+    {error&&<p role="alert">{error}</p>}
+    {sync?.names?.length>0&&<details open><summary>Session files · {sync.names.length}</summary>
+      {sync.names.map(n=><Incoming key={n} name={n} revision={sync.revision}/>)}</details>}
+    {!queue?<p>Checking for results…</p>:!queue.connected?<p>Cluster disconnected. <a href="#/jobs">Connect through the job queue</a> to see your private jobs.</p>:!queue.items.length?<p>No submitted jobs for this account.</p>:<>
+      <label>Job <select value={job||queue.items[0].id} onChange={e=>{setListing(null);setPage(0);choose(e.target.value);}}>
+        {queue.items.map(j=><option key={j.id} value={j.id}>{j.name} · {j.id}</option>)}
+      </select></label>
+      <p>Results refresh every 30 seconds while this page is open. Originals remain on Turing.</p>
+      {listing&&<>
+        <div className="section-head"><strong>{files.length} supported outputs {listing.truncated?'(partial listing)':''}</strong>
+        <a href={'/api'+listing.base+'/results.tar.gz'}>Download job results</a></div>
+        {files.length>6&&<div className="presets"><button disabled={!start} onClick={()=>setPage(start/6-1)}>Previous</button>
+          {start+1}–{Math.min(start+6,files.length)}
+          <button disabled={start+6>=files.length} onClick={()=>setPage(start/6+1)}>Next</button></div>}
+        {files.slice(start,start+6).map(row=>row.size>10000000||/\.pdf$/i.test(row.path)?
+          <a key={row.path} href={'/api'+listing.base+'/file?path='+encodeURIComponent(row.path)}>{row.path}</a>:
+          <ClusterOutput key={[listing.id,row.path,row.modified,row.size].join(':')} base={listing.base} row={row}/>)}
+      </>}
+    </>}
+    <details><summary>Saved Turing examples · 10 modules · Slurm 2882767</summary><RunGallery/></details>
+  </section>;
+}
+
 const FILTERS = [['', 'All'], ['running,queued', 'Active'], ['succeeded', 'Succeeded'], ['failed', 'Failed'], ['cancelled', 'Cancelled']];
 const isActive = status => ['queued', 'running'].includes(status);
 
@@ -41,6 +115,7 @@ export function Library({ runId }) {
       <div><p className="eyebrow">Workspace</p><h1>Results library</h1>
         <p className="muted">Every run with its status, plots, structures, logs and files.</p></div>
     </header>
+    {!runId&&!trashView&&<ClusterLibrary/>}
     <div className={'library-layout' + (runId ? ' has-detail' : '')}>
       <section className="card run-list-card">
         <div className="library-toolbar">
