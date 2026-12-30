@@ -104,6 +104,69 @@ function FileResult({file}){
   </section>;
 }
 
+function TuringSync(){
+  const [state,set]=useState(null),[token,key]=useState(''),[error,warn]=useState('');
+  const [name,choose]=useState(''),[file,show]=useState(null),[busy,wait]=useState(false);
+  const current=state?.names?.includes(name)?name:state?.names?.[0];
+  useEffect(()=>{
+    if(busy)return;
+    let active=true,timer;
+    async function refresh(){
+      try{
+        const next=await api('/turing/results');
+        if(active){set(next);if(!next.active)key('');warn('');}
+      }catch(e){if(active)warn(e.message);}
+      if(active)timer=setTimeout(refresh,8000);
+    }
+    refresh();
+    return ()=>{active=false;clearTimeout(timer);};
+  },[busy]);
+  useEffect(()=>{
+    show(null);
+    if(!current)return;
+    const controller=new AbortController();
+    fetch('/api/turing/results?name='+encodeURIComponent(current),{signal:controller.signal})
+      .then(r=>{if(!r.ok)throw Error('Could not load output. Reconnect or refresh.');return r.blob();})
+      .then(blob=>{if(!controller.signal.aborted)show(new File([blob],current));})
+      .catch(e=>{if(!controller.signal.aborted)warn(e.message);});
+    return ()=>controller.abort();
+  },[current,state?.revision,busy]);
+  async function pair(stop){
+    wait(true);
+    try{const data=await api('/turing/pair',{stop});key(data.token||'');set(null);choose('');}
+    catch(e){warn(e.message);}
+    finally{wait(false);}
+  }
+  const command=`read -rs -p 'Upload key: ' mgkey; echo
+mg_send() {
+  for f in "$@"; do
+    [[ -f "$f" && ! -L "$f" && "$f" =~ ^[a-zA-Z0-9_.+-]+$ && ! "$f" =~ POTCAR ]] || continue
+    printf 'X-Result-Key: %s\\nX-Masgent-Request: 1\\n' "$mgkey" | curl -fsS --max-time 45 -H @- -F "file=@$f" ${location.origin}/turing-output
+  done
+}`;
+  return <section className="card inset stack">
+    <div className="section-head"><h2>Sync from Turing</h2>
+      <button className="btn btn-primary" disabled={busy} onClick={()=>pair(!!state?.active)}>{state?.active?'Stop and clear results':'Start one-hour session'}</button>
+    </div>
+    <p>Send selected outputs from one job folder to this browser session. Files stay in temporary server memory until cleared, expired or restarted. Keep your originals on Turing.</p>
+    {error&&<p role="alert">{error}</p>}
+    {state?.active&&<>
+      <strong>{state.names.length} files · {Math.ceil(state.remaining/60)} min left · checking every 8 seconds</strong>
+      <details open={!state.names.length}><summary>Connect a Turing shell</summary>
+        <p>In a Bash terminal in your run directory, paste the first line alone. At the hidden prompt enter the private key below. Then paste the function starting with mg_send.</p>
+        {token?<label>Upload key <input type="password" readOnly value={token} onFocus={e=>e.target.select()}/> <button className="preset" onClick={()=>navigator.clipboard.writeText(token)}>Copy key</button></label>:<p>Key hidden after leaving this page. Existing transfers still work. Stop and restart to get a new key.</p>}
+        <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{command}</pre>
+        <p>Replace the sample filenames with yours. Use simple filenames without spaces. Up to 25 files, 10 MB each. Matching names replace earlier versions.</p>
+        <pre>mg_send energies.csv OSZICAR plot.png</pre>
+        <p>For a running job, repeat every minute for up to one hour. Press Ctrl+C to stop.</p>
+        <pre style={{whiteSpace:'pre-wrap'}}>for i in {'{1..60}'}; do mg_send OSZICAR; sleep 60; done</pre>
+      </details>
+      <div className="presets">{state.names.map(n=><button className="preset" key={n} aria-pressed={n===current} onClick={()=>choose(n)}>{n}</button>)}</div>
+      {file&&<FileResult key={current+state.revision} file={file}/>}
+    </>}
+  </section>;
+}
+
 export function TuringResults({moduleId}){
   const [files,setFiles]=useState([]),[error,warn]=useState('');
   const [selected,select]=useState(0),[batch,reset]=useState(0);
@@ -116,6 +179,7 @@ export function TuringResults({moduleId}){
   }
   return <div className="stack-lg">
     <header className="page-head"><div><p className="eyebrow">Turing results</p><h1>{modules.find(m=>m.id===moduleId)?.title||'Calculations and figures'}</h1></div></header>
+    <TuringSync/>
     <section className="card inset stack">
       <h2>Open calculation outputs</h2>
       <p>Choose files from one run. Images appear as figures. Select numeric columns to plot CSV or TSV data, or open OSZICAR for energy by step. Imports stay in this browser tab until you leave this page.</p>
