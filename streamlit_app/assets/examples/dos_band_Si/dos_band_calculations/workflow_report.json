@@ -1,0 +1,19 @@
+{
+  "elements": [
+    "Si"
+  ],
+  "counts": [
+    8
+  ],
+  "natoms": 8,
+  "method": "pbe",
+  "magnetic": false,
+  "magnetic_order": "nonmagnetic",
+  "symprec": 0.001,
+  "shared_parameter_set": "mp_compat_pbe_u",
+  "u_values": {},
+  "potcar": [
+    "Si"
+  ],
+  "warning": "U values are workflow defaults, not universal constants; validate for the chemistry."
+}

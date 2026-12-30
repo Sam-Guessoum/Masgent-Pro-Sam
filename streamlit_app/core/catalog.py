@@ -585,6 +585,7 @@ CATALOG: list[UiTool] = [
               "**Band gap** (`band_gap.json`): gap along the band path, direct or indirect, and the transition.\n\n"
               "**Transport** (`05_btp2/by_doping/<doping>/`): conductivity and Seebeck coefficient (BTE and Wang et al.) vs temperature."),
         fields={"dos_band_dir": FieldUI(kind="folder", label="DOS & band results folder", folder_kind="dos_band")},
+        presets={"Masgent example (diamond Si, VASP 6.2.1)": {"dos_band_dir": "example_folder:dos_band"}},
         validators=[_dos_band_results],
         keywords=["dos", "band", "band gap", "analysis", "electronic structure", "pdos", "boltztrap", "seebeck", "conductivity"],
     ),
