@@ -530,8 +530,76 @@ def create_app():
         if upstream_auth:
             abort(405)
         close_cluster_connection()
+        with sync_lock:
+            channels.pop(session.get("result_channel"), None)
         session.clear()
         return {"authenticated": False}
+
+    # A browser owns one temporary channel. Its separate upload key grants no read access.
+    import secrets
+    channels = {}
+    sync_lock = Lock()
+
+    def prune_sync():
+        for key in list(channels):
+            if channels[key]["expires"] <= monotonic():
+                del channels[key]
+
+    @app.post("/api/turing/pair")
+    def pair_results():
+        with sync_lock:
+            prune_sync()
+            channels.pop(session.pop("result_channel", None), None)
+            if request.get_json().get("stop"):
+                return {}
+            if len(channels) >= 16:
+                abort(429)
+            key = session["result_channel"] = secrets.token_hex(24)
+            token = secrets.token_hex(24)
+            channels[key] = dict(token=token, expires=monotonic()+3600, files={}, revision=0)
+            return {"token": token}
+
+    @app.post("/turing-output")
+    def receive_result():
+        token = request.headers.get("X-Result-Key", "")
+        with sync_lock:
+            prune_sync()
+            item = next((v for v in channels.values() if v["token"] == token), None)
+            if not item:
+                abort(403)
+        upload = request.files.get("file")
+        name = upload.filename if upload else ""
+        if not re.fullmatch(r"(?i)(?!.*POTCAR)(?:OSZICAR(?:\.\d+)?|[\w .+-]{1,120}\.(?:csv|tsv|json|png|jpe?g|webp|txt|log|out))", name):
+            abort(400)
+        data = upload.read(10000001)
+        if not data:
+            abort(400)
+        with sync_lock:
+            files = item["files"]
+            if (len(files) >= 25 and name not in files) or len(data)>10000000 or sum(
+                    len(blob) for channel in channels.values() for blob in channel["files"].values()
+                    ) + len(data) - len(files.get(name,b"")) > 64000000:
+                abort(413)
+            if files.get(name) != data:
+                files[name] = data
+                item["revision"] += 1
+        return "Received\n"
+
+    @app.get("/api/turing/results")
+    def synced_results():
+        with sync_lock:
+            prune_sync()
+            item = channels.get(session.get("result_channel"))
+            if not item:
+                return {"active": False}
+            name = request.args.get("name")
+            if name is None:
+                return dict(active=True, names=list(item["files"]), revision=item["revision"],
+                            remaining=int(item["expires"]-monotonic()))
+            if name not in item["files"]:
+                abort(404)
+            return app.response_class(item["files"][name], mimetype="application/octet-stream",
+                                      headers={"Content-Disposition":"attachment"})
 
     def preset_value(field, value):
         """Translate catalog preset references into the values the web form offers."""
