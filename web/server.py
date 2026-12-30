@@ -133,6 +133,234 @@ def cluster_options():
             for option in options]
 
 
+Q_REV = "ce5360e82f1f3f7228bb749f0c2265d8c52544cf"
+Q_RESULTS = [
+    {
+        "title": "Temperature and EOS",
+        "label": "FeNi FCC",
+        "x": "T",
+        "y": "Fele_3.55",
+        "description": "Compare electronic free energy across temperatures. The electronic table is separate from the FeNi plots.",
+        "files": [
+            "EOS_temperature/F_S_E_ele_1.csv",
+            "EOS_temperature/examples/FeNi_FCC/EOS_temperature.png",
+            "EOS_temperature/examples/FeNi_FCC/Thermal_properties.png",
+            "EOS_temperature/examples/FeNi_FCC/Elastic_constants.png"
+        ]
+    },
+    {
+        "title": "Point defects",
+        "label": "LaFeO₃ at 0 K",
+        "x": "transition_level_above_VBM_eV",
+        "y": "formation_energy_eV",
+        "description": "Inspect charge transitions relative to the valence band maximum.",
+        "files": [
+            "Point_defect/examples/LaFeO3/0K/transition_levels.csv",
+            "Point_defect/examples/LaFeO3/0K/defect_formation_energy.png",
+            "Point_defect/examples/LaFeO3/0K/chemical_potential_region_2d.png"
+        ]
+    },
+    {
+        "title": "Reaction stability",
+        "label": "Alloy oxidation",
+        "x": "temperature_K",
+        "y": "poisoning_driving_force_kJ",
+        "description": "Compare oxygen reaction driving forces. These thermodynamic results are provisional.",
+        "files": [
+            "Reaction_stability/results/HEA_oxidation/HEA_oxidation_resistance.json",
+            "Reaction_stability/results/HEA_oxidation/HEA_oxidation_resistance.png",
+            "Reaction_stability/results/HEA_oxidation/phase_selection_probability_FeCrCoNi_O2_air.png"
+        ]
+    },
+    {
+        "title": "SQS quality",
+        "label": "CeHfSnTiZr oxide",
+        "x": "size",
+        "y": "rmse",
+        "description": "Compare correlation errors across candidate cells. Lower RMSE means a closer statistical match.",
+        "files": [
+            "SQS/examples/CeHfSnTiZr_O/sqs_quality_report.csv",
+            "SQS/examples/CeHfSnTiZr_O/plots/candidate_comparison.png",
+            "SQS/examples/CeHfSnTiZr_O/plots/mc_convergence.png",
+            "SQS/examples/CeHfSnTiZr_O/plots/structure.png"
+        ]
+    },
+    {
+        "title": "Surface adsorption",
+        "label": "O on FeCoCrNi (111)",
+        "x": "theta",
+        "y": "E_ads_avg_eV",
+        "description": "Compare adsorption energy at different surface coverages.",
+        "files": [
+            "Surface/examples/FeCoCrNi_FCC_111_O/data/coverage_energies.csv",
+            "Surface/examples/FeCoCrNi_FCC_111_O/figures/coverage.png",
+            "Surface/examples/FeCoCrNi_FCC_111_O/figures/cdd_slice.png",
+            "Surface/examples/FeCoCrNi_FCC_111_O/figures/screening.png"
+        ]
+    },
+    {
+        "title": "Battery voltage",
+        "label": "LiCoO₂ · r²SCAN",
+        "x": "x_to",
+        "y": "voltage_V",
+        "description": "Inspect voltage over lithium insertion intervals.",
+        "files": [
+            "Voltage_battery/examples/LiCoO2_r2scan/results/voltage_steps.csv",
+            "Voltage_battery/examples/LiCoO2_r2scan/results/voltage_profile.png",
+            "Voltage_battery/examples/LiCoO2_r2scan/results/voltage_capacity.png",
+            "Voltage_battery/examples/LiCoO2_r2scan/results/convex_hull.png"
+        ]
+    },
+    {
+        "title": "Interface adhesion",
+        "label": "Al / MgAl₂Cu",
+        "x": "gap_A",
+        "y": "work_of_adhesion_J_m2",
+        "description": "Compare work of adhesion across candidate interface spacings.",
+        "files": [
+            "interface/examples/Al_MgAl2Cu/data/adhesion_results_final.csv",
+            "interface/examples/Al_MgAl2Cu/figures/B1_gamma_surface.png",
+            "interface/examples/Al_MgAl2Cu/figures/B7_interlayer_relaxation.png"
+        ]
+    }
+]
+
+def q_series(spec, text):
+    import io
+    text = text.lstrip("\ufeff")
+    if spec["files"][0].endswith(".json"):
+        groups = [(str(r["name"]), r["temperature_profile"]) for r in json.loads(text)]
+    else:
+        groups = [("Results", csv.DictReader(io.StringIO(text)))]
+    series = []
+    count = 0
+    for name, rows in groups:
+        points = []
+        for row in rows:
+            count += 1
+            if count > 5000:
+                raise ValueError()
+            try:
+                x, y = float(row[spec["x"]]), float(row[spec["y"]])
+            except (ValueError, TypeError):
+                continue
+            if math.isfinite(x) and math.isfinite(y):
+                label = row.get("candidate") or row.get("defect_name") or row.get("run") or row.get("x_from") or ""
+                points.append([x, y, label])
+        if points:
+            series.append({"name": name, "points": sorted(points, key=lambda p: p[0])})
+    if not series:
+        raise ValueError()
+    return {"series": series, "skipped": count - sum(len(s["points"]) for s in series)}
+
+
+def calculate_series(index, values):
+    if not isinstance(values, list) or len(values) != [3,3,2,2,4,4,3][index]:
+        raise ValueError()
+    if not all(type(v) in (float,int) and abs(v) <= 1e10 for v in values):
+        raise ValueError()
+    a,b,*rest = values
+    c = rest[0] if rest else 0
+    if index in (1,6) and c <= 0 and index != 3:
+        raise ValueError()
+    if index == 0:
+        if a <= 0 or b <= 0: raise ValueError()
+        return [[a*r, c + b*a*(r-1)**2/(2*160.2176634)] for r in [0.9+i/100 for i in range(21)]]
+    if index == 1:
+        if int(b) != b: raise ValueError()
+        return [[c*i/20,a+b*c*i/20] for i in range(21)]
+    if index == 2:
+        return [[t,a-t*b/1000] for t in range(300,1501,50)]
+    if index == 3:
+        if not (0 <= a <= 1 and -1 <= b <= 1): raise ValueError()
+        return [[i/20,abs((2*i/20-1)**2-b)] for i in range(21)] + [[a,abs((2*a-1)**2-b)]]
+    if index == 4:
+        n = values[3]
+        if n < 1 or int(n) != n: raise ValueError()
+        return [[n,(a-b)/n-c]]
+    if index == 5:
+        x = values[3]
+        if x <= 0: raise ValueError()
+        return [[x,-(b-a-x*c)/x]]
+    return [[c,(a-b)*16.02176634/c]]
+
+
+def static_script(poscar, elements, scan):
+    if not elements or any(not re.fullmatch("[A-Z][a-z]?", e) for e in elements):
+        raise ValueError("Invalid element label")
+    return r"""#!/bin/bash -l
+#SBATCH -J MASGent_PBE
+#SBATCH -p short
+#SBATCH --constraint=6767P|6254|EPYC-9654|H100|H200|V100|L40S
+#SBATCH -N 1
+#SBATCH -n 4
+#SBATCH -t 00:30:00
+set -eo pipefail
+umask 077
+runner=$(command -v srun)
+module load vasp/6.2.1_yzhong/intel
+root="${VASP_PP_PATH:-$HOME/PBE54}"
+mkdir "pbe-$SLURM_JOB_ID"
+cd "pbe-$SLURM_JOB_ID"
+echo @DATA@ | base64 -d > input
+for el in @LABELS@; do
+  file="$root/$el/POTCAR"
+  test -r "$file" && head -1 "$file" | grep -q PAW_PBE || { echo "Missing PBE potential for $el"; exit 1; }
+  cat "$file" >> POTCAR
+done
+echo volume_A3,energy_eV > energies.csv
+for ratio in @RATIOS@; do
+  mkdir "$ratio"
+  cd "$ratio"
+  ln -s ../POTCAR .
+  awk -v r="$ratio" 'NR==2 {$0=sprintf("%.14f",r^(1/3))} {print}' ../input > POSCAR
+  cat > INCAR <<'PARAM'
+PREC = Accurate
+ENCUT = 520
+EDIFF = 1E-6
+NELM = 100
+ISMEAR = 0
+SIGMA = 0.05
+KSPACING = 0.3
+KGAMMA = .TRUE.
+NSW = 0
+LCHARG = .FALSE.
+LWAVE = .FALSE.
+PARAM
+  "$runner" --mpi=pmi2 vasp_std > vasp.out
+  grep -qi 'aborting loop because EDIFF is reached' OUTCAR || { echo "Check electronic convergence"; exit 2; }
+  awk '/volume of cell :/{v=$NF} /energy  without entropy/{e=$NF} END {if(!v || e=="")exit 3; print v "," e}' OUTCAR >> ../energies.csv
+  cd ..
+done
+cat energies.csv
+""".replace("@DATA@", base64.b64encode(poscar.encode()).decode()).replace(
+        "@LABELS@", " ".join(elements)).replace("@RATIOS@", "0.94 0.97 1 1.03 1.06" if scan else "1")
+
+
+def screen_cell(structure):
+    from ase.calculators.emt import EMT
+    from pymatgen.io.ase import AseAtomsAdaptor
+    import numpy as np
+    atoms = AseAtomsAdaptor.get_atoms(structure)
+    if not set(atoms.get_chemical_symbols()) <= set("Al Cu Ag Au Ni Pd Pt".split()):
+        return {"reason": "EMT supports Al, Cu, Ag, Au, Ni, Pd and Pt here."}
+    if len(atoms) > 64 or atoms.get_volume()/len(atoms) < 4 or min(atoms.cell.lengths()) < 2:
+        return {"reason": "Use up to 64 sites, at least 4 Å³ per atom and lattice lengths of 2 Å or more."}
+    if min(atoms.get_volume()/np.linalg.norm(np.cross(atoms.cell[i-1],atoms.cell[i-2])) for i in range(3)) < 1.5:
+        return {"reason": "Cell too narrow for screening."}
+    if len(atoms)>1 and min(atoms.get_all_distances(mic=True)[np.triu_indices(len(atoms),1)]) < 1:
+        return {"reason": "Check overlapping sites."}
+    points = []
+    for ratio in (0.94,0.97,1.,1.03,1.06):
+        trial = atoms.copy()
+        trial.set_cell(atoms.cell * ratio**(1/3), scale_atoms=True)
+        trial.calc = EMT()
+        energy = float(trial.get_potential_energy())
+        if not math.isfinite(energy): raise ValueError()
+        points.append([float(trial.get_volume()),energy])
+    return {"points":points}
+
+
 def create_app():
     password = os.environ.get("MASGENT_WEB_PASSWORD", "")
     secret = os.environ.get("MASGENT_WEB_SESSION_KEY", "")
@@ -251,7 +479,8 @@ def create_app():
 
     @app.after_request
     def protect_response(response):
-        response.headers["Cache-Control"] = "no-store"
+        # Everything is private and changes, except figures a route marks as fixed (still only for this browser).
+        response.headers["Cache-Control"] = response.headers.pop("X-Masgent-Cache", None) or "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         # A route may set a stricter policy (cluster result files are served sandboxed).
         response.headers.setdefault("Content-Security-Policy",
@@ -328,6 +557,85 @@ def create_app():
             presets.append({"name": title, "values": converted})
         return presets
 
+    @app.post("/api/q-calculate/<int:index>")
+    def q_calculate(index):
+        if index >= len(Q_RESULTS):
+            abort(404)
+        data = request.get_json()
+        if not isinstance(data, dict): abort(400)
+        try:
+            points = calculate_series(index, data.get("values"))
+            if not all(math.isfinite(x) and math.isfinite(y) for x,y in points): raise ValueError()
+            return {"points": sorted(points)}
+        except (ValueError, ArithmeticError, TypeError):
+            return {"error":"Check the units, ranges and positive denominators in the inputs."},400
+
+    @app.post("/api/cell-energy")
+    def cell_energy():
+        from pymatgen.io.vasp import Poscar
+        data = request.get_json()
+        if not isinstance(data,dict) or not isinstance(data.get("filename"),str) or not isinstance(data.get("upload"),str):
+            abort(400)
+        structure,error = load_structure(data)
+        if error: return error
+        if not structure.is_ordered or len(structure)>128 or structure.volume <= 0:
+            return {"error":"Use an ordered periodic cell of up to 128 sites."},400
+        try:
+            if data.get("mode") == "emt":
+                return screen_cell(structure)
+            if data.get("mode") not in ("static","scan"): abort(400)
+            pos = Poscar(structure.get_sorted_structure())
+            return {"script": static_script(pos.get_str(direct=True), pos.site_symbols, data["mode"]=="scan")}
+        except (ValueError,ArithmeticError,RuntimeError,KeyError):
+            return {"error":"Check the crystal geometry and element labels."},422
+
+    @app.post("/api/q-cell")
+    def q_cell():
+        data = request.get_json()
+        if not isinstance(data, dict) or not isinstance(data.get("upload"), str): abort(400)
+        structure, error = load_structure(data)
+        if error: return error
+        import numpy as np
+        a,b,_ = structure.lattice.matrix
+        return {"formula":structure.composition.formula, "volume":float(structure.volume),
+                "area":float(np.linalg.norm(np.cross(a,b))), "sites":len(structure),
+                "fractions":structure.composition.fractional_composition.get_el_amt_dict()}
+
+    def q_examples_enabled():
+        return os.environ.get("MASGENT_Q_EXAMPLES_AUTHORIZED", "1") == "1" and bool(os.environ.get("MASGENT_Q_INFINITE_TOKEN"))
+
+    @app.get("/api/q-results/<int:index>/<int:item>")
+    def q_results(index, item):
+        from flask import Response
+        try:
+            path = Q_RESULTS[index]["files"][item]
+        except IndexError:
+            abort(404)
+        token = os.environ.get("MASGENT_Q_INFINITE_TOKEN")
+        if not q_examples_enabled():
+            return {"error": "Example data is unavailable. You can still open your own results."}, 503
+        try:
+            res = requests.get("https://api.github.com/repos/Songgy25/Q_Infinite/contents/" + path,
+                               params={"ref": Q_REV}, timeout=15, allow_redirects=False,
+                               headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github.raw+json"})
+            if res.status_code == 200 and (not item or res.content.startswith(b"\x89PNG\r\n\x1a\n")):
+                return Response(res.content, mimetype="image/png" if item else "text/plain")
+        except requests.RequestException:
+            pass
+        return {"error": "Example unavailable. Retry later."}, 502
+
+    @app.post("/api/q-results/<int:index>")
+    def q_analyze(index):
+        if index >= len(Q_RESULTS):
+            abort(404)
+        data = request.get_json()
+        if not isinstance(data, dict) or not isinstance(data.get("text"), str) or len(data["text"]) > 2000000:
+            abort(400)
+        try:
+            return q_series(Q_RESULTS[index], data["text"])
+        except (ValueError, TypeError, AttributeError, KeyError, csv.Error, RecursionError):
+            return {"error": "No usable rows. Check the file format and required column names."}, 400
+
     @app.get("/api/catalog")
     def catalog():
         tools = []
@@ -344,6 +652,10 @@ def create_app():
                      min=field_bounds(tool, f)[0], max=field_bounds(tool, f)[1], required=f.spec.required)
                 for f in fields
             ]))
+        for i, spec in enumerate(Q_RESULTS):
+            tools.append(dict(**spec, qIndex=i, examplesEnabled=q_examples_enabled(), rev=Q_REV, id=f"q_result_{i}", group="Workflow results",
+                              page="qresults", section="Analyze outputs", runtime="Analysis", keywords=[],
+                              fields=[], presets=[], help="", cli=None, unavailable=None, local_unavailable=None))
         return {"tools": tools, "examples": examples_list}
 
     run_columns = ("run_id", "tool", "tool_title", "status", "created", "started", "ended",
@@ -545,8 +857,8 @@ def create_app():
             "storage_bytes": usage,
             "active_runs": len(manager.active_ids()),
             "run_counts": counts,
-            "tools_total": len(fields_by_tool),
-            "tools_available": sum(1 for tool in fields_by_tool if not page_locked(tool)),
+            "tools_total": len(fields_by_tool) + len(Q_RESULTS),
+            "tools_available": len(Q_RESULTS) + sum(1 for tool in fields_by_tool if not page_locked(tool)),
         }
 
     register_assistant(app, manager, storage)

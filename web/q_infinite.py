@@ -34,11 +34,22 @@ DEFAULT_REPO = "https://github.com/Songgy25/Q_Infinite.git"
 CHECK_SECONDS = 120
 GIT_SECONDS = 120
 KEEP = 3  # copies of older commits kept on disk
-# Only what the AIMD and NEB workflows use; examples, tests and pictures are large and never needed. The neb folder
+# Only what the AIMD and NEB workflows use; tests and pictures are large and never needed. The neb folder
 # also holds a finished example run, so only its top-level scripts and configuration are taken.
 FOLDERS = ("AIMD", "common", "neb")
+# The figures of the example runs that the AIMD and NEB pages show. They stay in the clone (not in the
+# per-commit copies jobs are built from) and are served only to signed-in users.
+EXAMPLE_FILES = tuple(
+    [f"AIMD/examples/La-Ni-O/results/{name}.png" for name in ("MSD_comparison_O", "Arrhenius_Diffusion", "Arrhenius_Conductivity")]
+    + [f"AIMD/examples/La-Ni-O/results/trajectory/trajectory_T{t}.{kind}" for t in (1000, 1200, 1400, 1600, 1800) for kind in ("png", "gif")]
+    + [f"AIMD/examples/Li_In_Zr_Cl/results/{name}.png" for name in ("MSD_comparison_Li", "Arrhenius_Diffusion", "Arrhenius_Conductivity")]
+    + [f"AIMD/examples/Li_In_Zr_Cl/results/trajectory/trajectory_T{t}.{kind}" for t in (500, 600, 700, 800, 900) for kind in ("png", "gif")]
+    + [f"neb/examples/Al_vacancy_migration/{name}.png" for name in ("neb_energy_profile", "neb_atom_trajectory", "neb_structures",
+                                                                  "transport_arrhenius", "transport_vs_experiment")]
+    + [f"neb/examples/La16Ni8O33_O_migration/{name}.png" for name in ("neb_energy_profile", "neb_two_atom_trajectory",
+                                                                    "neb_structures", "transport_arrhenius")])
 SPARSE = ("/AIMD/", "/common/", "!/AIMD/examples/", "!/*/tests/", "!*.png", "!*.md",
-          "/neb/*.py", "/neb/*.sh", "/neb/neb_config.json", "/neb/ptcar_matpjct")
+          "/neb/*.py", "/neb/*.sh", "/neb/neb_config.json", "/neb/ptcar_matpjct", *("/" + path for path in EXAMPLE_FILES))
 LAYOUT = "\n".join(SPARSE)
 COMMIT = re.compile(r"[0-9a-f]{40}")
 # Imported by the web page from the workflow folders; dropped when another commit is loaded.
@@ -148,6 +159,18 @@ class Workflow:
                 raise QInfiniteError(f"This Q_Infinite version could not be loaded: {exc}") from exc
         return (folder, *modules)
 
+    def example(self, relative):
+        """The file of an example figure (one of ``EXAMPLE_FILES``), or None when this server does not have it."""
+        if relative not in EXAMPLE_FILES:
+            return None
+        if self.local:
+            root = Path(self.local).expanduser()
+        else:
+            self.folder()  # downloads the repository the first time
+            root = self.repo
+        path = root / relative
+        return path if path.is_file() else None
+
     # ------------------------------------------------------------- update
     def _check(self):
         error = None
@@ -231,7 +254,7 @@ class Workflow:
             remove(partial)
             for name in FOLDERS:
                 if (self.repo / name).is_dir():  # a workflow missing from this commit is reported when it is used
-                    shutil.copytree(self.repo / name, partial / name, ignore=shutil.ignore_patterns("__pycache__"))
+                    shutil.copytree(self.repo / name, partial / name, ignore=shutil.ignore_patterns("__pycache__", "examples"))
             if not (partial / "common").is_dir():
                 raise QInfiniteError(f"Q_Infinite commit {commit[:7]} has no common folder.")
             version = {"commit": commit, "short": commit[:7], "date": date, "subject": subject, "layout": LAYOUT}
