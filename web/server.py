@@ -3,6 +3,7 @@ import base64
 import csv
 import hmac
 from importlib.util import find_spec
+import json
 import math
 import os
 import re
@@ -15,7 +16,7 @@ from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
-from time import monotonic
+from time import monotonic, time
 
 import requests
 
@@ -57,11 +58,14 @@ TOOLS = (
     "generate_vasp_workflow_of_elastic_constants",
     "generate_vasp_workflow_of_aimd",
     "generate_vasp_workflow_of_neb",
+    "generate_vasp_workflow_of_dos_band",
     "analyze_vasp_workflow_of_convergence_tests",
     "analyze_vasp_workflow_of_eos",
     "analyze_vasp_workflow_of_elastic_constants",
     "analyze_vasp_workflow_of_aimd",
     "analyze_vasp_workflow_of_neb",
+    "run_vasp_workflow_of_dos_band",
+    "analyze_vasp_workflow_of_dos_band",
     "analyze_features_for_machine_learning",
     "reduce_dimensions_for_machine_learning",
     "generate_vasp_inputs_hpc_slurm_script",
@@ -80,10 +84,293 @@ ACTIVE_STATUSES = {"queued", "running"}
 RUN_ID = re.compile(r"[A-Za-z0-9_.-]{1,120}")
 
 
+_vasp_engine_cache = {"time": 0.0, "reason": None}
+
+
+def local_vasp_reason():
+    """Why the local VASP engine (Docker image) cannot run jobs, or '' when it can. Cached for a minute."""
+    import shutil
+    import subprocess
+
+    if monotonic() - _vasp_engine_cache["time"] < 60 and _vasp_engine_cache["reason"] is not None:
+        return _vasp_engine_cache["reason"]
+    image = os.environ.get("MASGENT_VASP_IMAGE", "masgent-vasp-py:6.2.1")
+    if not shutil.which("docker"):
+        reason = "No local VASP engine: Docker is not installed. Run RUN_ME.sh on your cluster instead."
+    else:
+        try:
+            probe = subprocess.run(["docker", "image", "inspect", image], capture_output=True, text=True, timeout=20,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if probe.returncode == 0:
+                reason = ""
+            elif "daemon" in probe.stderr.lower() or "pipe" in probe.stderr.lower():
+                reason = "Docker is not running. Start Docker Desktop to run VASP locally."
+            else:
+                reason = f"The local VASP image {image} is not built on this machine. Run RUN_ME.sh on your cluster instead."
+        except (OSError, subprocess.TimeoutExpired):
+            reason = "Docker is not responding. Start Docker Desktop to run VASP locally."
+    _vasp_engine_cache.update(time=monotonic(), reason=reason)
+    return reason
+
+
+def cluster_options():
+    options = json.loads(os.environ.get("MASGENT_WEB_CLUSTER_OPTIONS", "null"))
+    if options is None:
+        return [{"name": "WPI Turing", "url": "https://ondemand.turing.wpi.edu/",
+                 "portal_only": True}]
+    if not isinstance(options, list):
+        raise ValueError("MASGENT_WEB_CLUSTER_OPTIONS must be a JSON array.")
+    for option in options:
+        if (not isinstance(option, dict) or not isinstance(option.get("name"), str)
+                or not option["name"].strip() or not isinstance(option.get("url"), str)
+                or not isinstance(option.get("portal_only", False), bool)):
+            raise ValueError("Each cluster needs a name, HTTPS URL, and optional portal_only flag.")
+        url = urlsplit(option["url"])
+        if (url.scheme != "https" or not url.hostname or url.username is not None
+                or url.fragment or any(ord(c) <= 32 or c == "\\" for c in option["url"])):
+            raise ValueError("Cluster launch URLs must use HTTPS and contain no credentials or fragment.")
+    return [{k: option[k] for k in ("name", "url", "portal_only") if k in option}
+            for option in options]
+
+
+Q_REV = "ce5360e82f1f3f7228bb749f0c2265d8c52544cf"
+Q_RESULTS = [
+    {
+        "title": "Temperature and EOS",
+        "label": "FeNi FCC",
+        "x": "T",
+        "y": "Fele_3.55",
+        "description": "Compare electronic free energy across temperatures. The electronic table is separate from the FeNi plots.",
+        "files": [
+            "EOS_temperature/F_S_E_ele_1.csv",
+            "EOS_temperature/examples/FeNi_FCC/EOS_temperature.png",
+            "EOS_temperature/examples/FeNi_FCC/Thermal_properties.png",
+            "EOS_temperature/examples/FeNi_FCC/Elastic_constants.png"
+        ]
+    },
+    {
+        "title": "Point defects",
+        "label": "LaFeO₃ at 0 K",
+        "x": "transition_level_above_VBM_eV",
+        "y": "formation_energy_eV",
+        "description": "Inspect charge transitions relative to the valence band maximum.",
+        "files": [
+            "Point_defect/examples/LaFeO3/0K/transition_levels.csv",
+            "Point_defect/examples/LaFeO3/0K/defect_formation_energy.png",
+            "Point_defect/examples/LaFeO3/0K/chemical_potential_region_2d.png"
+        ]
+    },
+    {
+        "title": "Reaction stability",
+        "label": "Alloy oxidation",
+        "x": "temperature_K",
+        "y": "poisoning_driving_force_kJ",
+        "description": "Compare oxygen reaction driving forces. These thermodynamic results are provisional.",
+        "files": [
+            "Reaction_stability/results/HEA_oxidation/HEA_oxidation_resistance.json",
+            "Reaction_stability/results/HEA_oxidation/HEA_oxidation_resistance.png",
+            "Reaction_stability/results/HEA_oxidation/phase_selection_probability_FeCrCoNi_O2_air.png"
+        ]
+    },
+    {
+        "title": "SQS quality",
+        "label": "CeHfSnTiZr oxide",
+        "x": "size",
+        "y": "rmse",
+        "description": "Compare correlation errors across candidate cells. Lower RMSE means a closer statistical match.",
+        "files": [
+            "SQS/examples/CeHfSnTiZr_O/sqs_quality_report.csv",
+            "SQS/examples/CeHfSnTiZr_O/plots/candidate_comparison.png",
+            "SQS/examples/CeHfSnTiZr_O/plots/mc_convergence.png",
+            "SQS/examples/CeHfSnTiZr_O/plots/structure.png"
+        ]
+    },
+    {
+        "title": "Surface adsorption",
+        "label": "O on FeCoCrNi (111)",
+        "x": "theta",
+        "y": "E_ads_avg_eV",
+        "description": "Compare adsorption energy at different surface coverages.",
+        "files": [
+            "Surface/examples/FeCoCrNi_FCC_111_O/data/coverage_energies.csv",
+            "Surface/examples/FeCoCrNi_FCC_111_O/figures/coverage.png",
+            "Surface/examples/FeCoCrNi_FCC_111_O/figures/cdd_slice.png",
+            "Surface/examples/FeCoCrNi_FCC_111_O/figures/screening.png"
+        ]
+    },
+    {
+        "title": "Battery voltage",
+        "label": "LiCoO₂ · r²SCAN",
+        "x": "x_to",
+        "y": "voltage_V",
+        "description": "Inspect voltage over lithium insertion intervals.",
+        "files": [
+            "Voltage_battery/examples/LiCoO2_r2scan/results/voltage_steps.csv",
+            "Voltage_battery/examples/LiCoO2_r2scan/results/voltage_profile.png",
+            "Voltage_battery/examples/LiCoO2_r2scan/results/voltage_capacity.png",
+            "Voltage_battery/examples/LiCoO2_r2scan/results/convex_hull.png"
+        ]
+    },
+    {
+        "title": "Interface adhesion",
+        "label": "Al / MgAl₂Cu",
+        "x": "gap_A",
+        "y": "work_of_adhesion_J_m2",
+        "description": "Compare work of adhesion across candidate interface spacings.",
+        "files": [
+            "interface/examples/Al_MgAl2Cu/data/adhesion_results_final.csv",
+            "interface/examples/Al_MgAl2Cu/figures/B1_gamma_surface.png",
+            "interface/examples/Al_MgAl2Cu/figures/B7_interlayer_relaxation.png"
+        ]
+    }
+]
+
+def q_series(spec, text):
+    import io
+    text = text.lstrip("\ufeff")
+    if spec["files"][0].endswith(".json"):
+        groups = [(str(r["name"]), r["temperature_profile"]) for r in json.loads(text)]
+    else:
+        groups = [("Results", csv.DictReader(io.StringIO(text)))]
+    series = []
+    count = 0
+    for name, rows in groups:
+        points = []
+        for row in rows:
+            count += 1
+            if count > 5000:
+                raise ValueError()
+            try:
+                x, y = float(row[spec["x"]]), float(row[spec["y"]])
+            except (ValueError, TypeError):
+                continue
+            if math.isfinite(x) and math.isfinite(y):
+                label = row.get("candidate") or row.get("defect_name") or row.get("run") or row.get("x_from") or ""
+                points.append([x, y, label])
+        if points:
+            series.append({"name": name, "points": sorted(points, key=lambda p: p[0])})
+    if not series:
+        raise ValueError()
+    return {"series": series, "skipped": count - sum(len(s["points"]) for s in series)}
+
+
+def calculate_series(index, values):
+    if not isinstance(values, list) or len(values) != [3,3,2,2,4,4,3][index]:
+        raise ValueError()
+    if not all(type(v) in (float,int) and abs(v) <= 1e10 for v in values):
+        raise ValueError()
+    a,b,*rest = values
+    c = rest[0] if rest else 0
+    if index in (1,6) and c <= 0 and index != 3:
+        raise ValueError()
+    if index == 0:
+        if a <= 0 or b <= 0: raise ValueError()
+        return [[a*r, c + b*a*(r-1)**2/(2*160.2176634)] for r in [0.9+i/100 for i in range(21)]]
+    if index == 1:
+        if int(b) != b: raise ValueError()
+        return [[c*i/20,a+b*c*i/20] for i in range(21)]
+    if index == 2:
+        return [[t,a-t*b/1000] for t in range(300,1501,50)]
+    if index == 3:
+        if not (0 <= a <= 1 and -1 <= b <= 1): raise ValueError()
+        return [[i/20,abs((2*i/20-1)**2-b)] for i in range(21)] + [[a,abs((2*a-1)**2-b)]]
+    if index == 4:
+        n = values[3]
+        if n < 1 or int(n) != n: raise ValueError()
+        return [[n,(a-b)/n-c]]
+    if index == 5:
+        x = values[3]
+        if x <= 0: raise ValueError()
+        return [[x,-(b-a-x*c)/x]]
+    return [[c,(a-b)*16.02176634/c]]
+
+
+def static_script(poscar, elements, scan):
+    if not elements or any(not re.fullmatch("[A-Z][a-z]?", e) for e in elements):
+        raise ValueError("Invalid element label")
+    return r"""#!/bin/bash -l
+#SBATCH -J MASGent_PBE
+#SBATCH -p short
+#SBATCH --constraint=6767P|6254|EPYC-9654|H100|H200|V100|L40S
+#SBATCH -N 1
+#SBATCH -n 4
+#SBATCH -t 00:30:00
+set -eo pipefail
+umask 077
+runner=$(command -v srun)
+module load vasp/6.2.1_yzhong/intel
+root="${VASP_PP_PATH:-$HOME/PBE54}"
+mkdir "pbe-$SLURM_JOB_ID"
+cd "pbe-$SLURM_JOB_ID"
+echo @DATA@ | base64 -d > input
+for el in @LABELS@; do
+  file="$root/$el/POTCAR"
+  test -r "$file" && head -1 "$file" | grep -q PAW_PBE || { echo "Missing PBE potential for $el"; exit 1; }
+  cat "$file" >> POTCAR
+done
+echo volume_A3,energy_eV > energies.csv
+for ratio in @RATIOS@; do
+  mkdir "$ratio"
+  cd "$ratio"
+  ln -s ../POTCAR .
+  awk -v r="$ratio" 'NR==2 {$0=sprintf("%.14f",r^(1/3))} {print}' ../input > POSCAR
+  cat > INCAR <<'PARAM'
+PREC = Accurate
+ENCUT = 520
+EDIFF = 1E-6
+NELM = 100
+ISMEAR = 0
+SIGMA = 0.05
+KSPACING = 0.3
+KGAMMA = .TRUE.
+NSW = 0
+LCHARG = .FALSE.
+LWAVE = .FALSE.
+PARAM
+  "$runner" --mpi=pmi2 vasp_std > vasp.out
+  grep -qi 'aborting loop because EDIFF is reached' OUTCAR || { echo "Check electronic convergence"; exit 2; }
+  awk '/volume of cell :/{v=$NF} /energy  without entropy/{e=$NF} END {if(!v || e=="")exit 3; print v "," e}' OUTCAR >> ../energies.csv
+  cd ..
+done
+cat energies.csv
+""".replace("@DATA@", base64.b64encode(poscar.encode()).decode()).replace(
+        "@LABELS@", " ".join(elements)).replace("@RATIOS@", "0.94 0.97 1 1.03 1.06" if scan else "1")
+
+
+def screen_cell(structure):
+    from ase.calculators.emt import EMT
+    from pymatgen.io.ase import AseAtomsAdaptor
+    import numpy as np
+    atoms = AseAtomsAdaptor.get_atoms(structure)
+    if not set(atoms.get_chemical_symbols()) <= set("Al Cu Ag Au Ni Pd Pt".split()):
+        return {"reason": "EMT supports Al, Cu, Ag, Au, Ni, Pd and Pt here."}
+    if len(atoms) > 64 or atoms.get_volume()/len(atoms) < 4 or min(atoms.cell.lengths()) < 2:
+        return {"reason": "Use up to 64 sites, at least 4 Å³ per atom and lattice lengths of 2 Å or more."}
+    if min(atoms.get_volume()/np.linalg.norm(np.cross(atoms.cell[i-1],atoms.cell[i-2])) for i in range(3)) < 1.5:
+        return {"reason": "Cell too narrow for screening."}
+    if len(atoms)>1 and min(atoms.get_all_distances(mic=True)[np.triu_indices(len(atoms),1)]) < 1:
+        return {"reason": "Check overlapping sites."}
+    points = []
+    for ratio in (0.94,0.97,1.,1.03,1.06):
+        trial = atoms.copy()
+        trial.set_cell(atoms.cell * ratio**(1/3), scale_atoms=True)
+        trial.calc = EMT()
+        energy = float(trial.get_potential_energy())
+        if not math.isfinite(energy): raise ValueError()
+        points.append([float(trial.get_volume()),energy])
+    return {"points":points}
+
+
 def create_app():
     password = os.environ.get("MASGENT_WEB_PASSWORD", "")
     secret = os.environ.get("MASGENT_WEB_SESSION_KEY", "")
-    if len(password) < 20 or len(secret) < 32 or password == secret:
+    upstream_auth = os.environ.get("MASGENT_WEB_AUTH") == "remote-user"
+    cluster_name = os.environ.get("MASGENT_WEB_CLUSTER_NAME", "").strip()
+    clusters = cluster_options()
+    device = os.environ.get("MASGENT_WEB_DEVICE", "cpu")
+    if device not in {"cpu", "auto"}:
+        raise ValueError("MASGENT_WEB_DEVICE must be cpu or auto.")
+    if not upstream_auth and (len(password) < 20 or len(secret) < 32 or password == secret):
         raise RuntimeError("Set a shared password of at least 20 characters and a separate 32-character session key.")
 
     app = Flask(__name__, static_folder=None)
@@ -97,7 +384,18 @@ def create_app():
         SESSION_REFRESH_EACH_REQUEST=False,
         MAX_CONTENT_LENGTH=16 * 1024 * 1024,
     )
-    storage = Storage(os.environ.get("MASGENT_WEB_DATA", "masgent_projects/web"))
+    data_root = Path(os.environ.get("MASGENT_WEB_DATA", "masgent_projects/web"))
+    username = None
+    if upstream_auth:
+        if not cluster_name or not os.geteuid() or "MASGENT_WEB_DATA" not in os.environ:
+            raise RuntimeError("Upstream authentication requires a named cluster, non-root user and private data directory.")
+        import pwd  # Unix-only; institution-hosted mode runs on the cluster's Linux nodes.
+        username = pwd.getpwuid(os.geteuid()).pw_name
+        data_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        stat = data_root.stat()
+        if stat.st_uid != os.geteuid() or stat.st_mode & 0o077:
+            raise RuntimeError("The workspace data directory must be owned by the current user and private.")
+    storage = Storage(data_root)
     # Keys pasted in the UI live in <data folder>/.env, which persists with the runs and is writable in Docker.
     os.environ.setdefault("MASGENT_UI_CONFIG_DIR", str(storage.root))
     manager = RunManager(storage, max_concurrent=1, warm_spares=0)
@@ -110,6 +408,10 @@ def create_app():
         ui, _ = get_tool(tool)
         if tool == MLP_TOOL and not model_options:
             return "No ML-potential engine is installed. Deploy the Masgent server with CPU PyTorch and CHGNet enabled."
+        if tool == "run_vasp_workflow_of_dos_band":
+            reason = local_vasp_reason()
+            if reason:
+                return reason
         if tool == "generate_vasp_poscar" and not get_secret("MP_API_KEY"):
             return "Add your Materials Project API key to enable this tool."
         missing = [label for need, (package, label) in OPTIONAL_PACKAGES.items()
@@ -142,6 +444,8 @@ def create_app():
         return field.ui.options or field.spec.literal_options
 
     def field_bounds(tool, field):
+        if tool == "generate_interface_from_poscars" and field.name in {"min_area", "max_area"}:
+            return 0, 500
         if tool == MLP_TOOL and field.name in {"max_steps", "md_steps"}:
             return 1, MLP_STEP_LIMIT
         if tool == MLP_TOOL and field.name == "temperature":
@@ -158,12 +462,19 @@ def create_app():
     submit_lock = Lock()
     failures = []
 
+    def authenticated():
+        if upstream_auth:
+            return request.environ.get("REMOTE_USER") == username
+        return bool(session.get("authenticated"))
+
     @app.before_request
     def require_session():
+        if upstream_auth and not authenticated():
+            abort(401)
         if request.method == "POST" and request.headers.get("X-Masgent-Request") != "1":
             abort(403)
         if request.path.startswith("/api/") and request.path != "/api/session":
-            if not session.get("authenticated"):
+            if not authenticated():
                 abort(401)
 
     @app.after_request
@@ -175,12 +486,27 @@ def create_app():
                                     "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         return response
 
+    lifetime = app.config["PERMANENT_SESSION_LIFETIME"]
+
     @app.get("/api/session")
     def session_status():
-        return {"authenticated": bool(session.get("authenticated"))}
+        connection = {"upstream_auth": upstream_auth, "cluster_name": cluster_name, "clusters": clusters}
+        if not authenticated():
+            return {"authenticated": False, **connection}
+        if upstream_auth:
+            return {"authenticated": True, "signed_in_at": None, "expires_at": None,
+                    "access": "Institution sign-in (" + username + ")", "workspace": storage.root.name or "web",
+                    "version": masgent_version(), **connection}
+        signed_in = session.get("signed_in_at")
+        return {"authenticated": True, "signed_in_at": signed_in,
+                "expires_at": signed_in + int(lifetime.total_seconds()) if signed_in else None,
+                "access": "Shared workspace password", "workspace": storage.root.name or "web",
+                "version": masgent_version(), **connection}
 
     @app.post("/api/session")
     def sign_in():
+        if upstream_auth:
+            abort(405)
         supplied = (request.get_json(silent=True) or {})
         supplied = supplied.get("password") if isinstance(supplied, dict) else None
         if not isinstance(supplied, str):
@@ -196,10 +522,13 @@ def create_app():
         session.clear()
         session.permanent = True
         session["authenticated"] = True
+        session["signed_in_at"] = int(time())
         return {"authenticated": True}
 
     @app.post("/api/logout")
     def sign_out():
+        if upstream_auth:
+            abort(405)
         close_cluster_connection()
         session.clear()
         return {"authenticated": False}
@@ -220,8 +549,91 @@ def create_app():
         presets = []
         for title, values in (ui.presets or {}).items():
             converted = {key: preset_value(names[key], value) for key, value in values.items() if key in names}
+            if any((names[k].ui.kind == "structure" and v not in examples_list)
+                   or (names[k].ui.kind in {"folder", "csv", "file"} and v not in (field_options(names[k]) or []))
+                   or (k == "mlps_type" and v not in model_options) for k, v in converted.items()):
+                continue
             presets.append({"name": title, "values": converted})
         return presets
+
+    @app.post("/api/q-calculate/<int:index>")
+    def q_calculate(index):
+        if index >= len(Q_RESULTS):
+            abort(404)
+        data = request.get_json()
+        if not isinstance(data, dict): abort(400)
+        try:
+            points = calculate_series(index, data.get("values"))
+            if not all(math.isfinite(x) and math.isfinite(y) for x,y in points): raise ValueError()
+            return {"points": sorted(points)}
+        except (ValueError, ArithmeticError, TypeError):
+            return {"error":"Check the units, ranges and positive denominators in the inputs."},400
+
+    @app.post("/api/cell-energy")
+    def cell_energy():
+        from pymatgen.io.vasp import Poscar
+        data = request.get_json()
+        if not isinstance(data,dict) or not isinstance(data.get("filename"),str) or not isinstance(data.get("upload"),str):
+            abort(400)
+        structure,error = load_structure(data)
+        if error: return error
+        if not structure.is_ordered or len(structure)>128 or structure.volume <= 0:
+            return {"error":"Use an ordered periodic cell of up to 128 sites."},400
+        try:
+            if data.get("mode") == "emt":
+                return screen_cell(structure)
+            if data.get("mode") not in ("static","scan"): abort(400)
+            pos = Poscar(structure.get_sorted_structure())
+            return {"script": static_script(pos.get_str(direct=True), pos.site_symbols, data["mode"]=="scan")}
+        except (ValueError,ArithmeticError,RuntimeError,KeyError):
+            return {"error":"Check the crystal geometry and element labels."},422
+
+    @app.post("/api/q-cell")
+    def q_cell():
+        data = request.get_json()
+        if not isinstance(data, dict) or not isinstance(data.get("upload"), str): abort(400)
+        structure, error = load_structure(data)
+        if error: return error
+        import numpy as np
+        a,b,_ = structure.lattice.matrix
+        return {"formula":structure.composition.formula, "volume":float(structure.volume),
+                "area":float(np.linalg.norm(np.cross(a,b))), "sites":len(structure),
+                "fractions":structure.composition.fractional_composition.get_el_amt_dict()}
+
+    def q_examples_enabled():
+        return os.environ.get("MASGENT_Q_EXAMPLES_AUTHORIZED", "1") == "1" and bool(os.environ.get("MASGENT_Q_INFINITE_TOKEN"))
+
+    @app.get("/api/q-results/<int:index>/<int:item>")
+    def q_results(index, item):
+        from flask import Response
+        try:
+            path = Q_RESULTS[index]["files"][item]
+        except IndexError:
+            abort(404)
+        token = os.environ.get("MASGENT_Q_INFINITE_TOKEN")
+        if not q_examples_enabled():
+            return {"error": "Example data is unavailable. You can still open your own results."}, 503
+        try:
+            res = requests.get("https://api.github.com/repos/Songgy25/Q_Infinite/contents/" + path,
+                               params={"ref": Q_REV}, timeout=15, allow_redirects=False,
+                               headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github.raw+json"})
+            if res.status_code == 200 and (not item or res.content.startswith(b"\x89PNG\r\n\x1a\n")):
+                return Response(res.content, mimetype="image/png" if item else "text/plain")
+        except requests.RequestException:
+            pass
+        return {"error": "Example unavailable. Retry later."}, 502
+
+    @app.post("/api/q-results/<int:index>")
+    def q_analyze(index):
+        if index >= len(Q_RESULTS):
+            abort(404)
+        data = request.get_json()
+        if not isinstance(data, dict) or not isinstance(data.get("text"), str) or len(data["text"]) > 2000000:
+            abort(400)
+        try:
+            return q_series(Q_RESULTS[index], data["text"])
+        except (ValueError, TypeError, AttributeError, KeyError, csv.Error, RecursionError):
+            return {"error": "No usable rows. Check the file format and required column names."}, 400
 
     @app.get("/api/catalog")
     def catalog():
@@ -239,6 +651,10 @@ def create_app():
                      min=field_bounds(tool, f)[0], max=field_bounds(tool, f)[1], required=f.spec.required)
                 for f in fields
             ]))
+        for i, spec in enumerate(Q_RESULTS):
+            tools.append(dict(**spec, qIndex=i, examplesEnabled=q_examples_enabled(), rev=Q_REV, id=f"q_result_{i}", group="Workflow results",
+                              page="qresults", section="Analyze outputs", runtime="Analysis", keywords=[],
+                              fields=[], presets=[], help="", cli=None, unavailable=None, local_unavailable=None))
         return {"tools": tools, "examples": examples_list}
 
     run_columns = ("run_id", "tool", "tool_title", "status", "created", "started", "ended",
@@ -282,6 +698,14 @@ def create_app():
                 return {"error": f"Check {field.ui.label or field.name}."}, 400
         with ExitStack() as inputs:
             for name, value in params.items():
+                if isinstance(value, dict) and "run" in value:
+                    # The output folder of an earlier run (e.g. a generated workflow to run on local VASP).
+                    source = storage.get_run(value["run"]) if RUN_ID.fullmatch(value["run"]) else None
+                    if source is None or source.path.parent.name == ".trash" or source.status != "succeeded":
+                        return {"error": "The selected run is not available."}, 404
+                    folder = source.files_dir / "dos_band_calculations"
+                    params[name] = str(folder if folder.is_dir() else source.files_dir)
+                    continue
                 if isinstance(value, dict) and "upload" in value:
                     folder = Path(inputs.enter_context(TemporaryDirectory(dir=storage.root / "uploads")))
                     spec = next(field for field in fields_by_tool[tool] if field.name == name)
@@ -313,7 +737,7 @@ def create_app():
                 errors = validate(tool, examples.resolve_params(params))
                 if errors:
                     return {"error": " ".join(errors)}, 400
-                run_id = manager.submit(tool, params, device="cpu", origin="web")
+                run_id = manager.submit(tool, params, device=device, origin="web")
         # Keep the form values (never file contents) so the run can be repeated from the library.
         form = {key: value for key, value in raw.items()
                 if key in {f.name for f in fields_by_tool[tool]} and not isinstance(value, dict)}
@@ -432,8 +856,8 @@ def create_app():
             "storage_bytes": usage,
             "active_runs": len(manager.active_ids()),
             "run_counts": counts,
-            "tools_total": len(fields_by_tool),
-            "tools_available": sum(1 for tool in fields_by_tool if not page_locked(tool)),
+            "tools_total": len(fields_by_tool) + len(Q_RESULTS),
+            "tools_available": len(Q_RESULTS) + sum(1 for tool in fields_by_tool if not page_locked(tool)),
         }
 
     register_assistant(app, manager, storage)
@@ -501,6 +925,36 @@ def create_app():
         except (ValueError, OSError, csv.Error):
             return {"error": "Could not read the calculation data."}, 422
 
+    @app.get("/api/runs/<run_id>/analysis")
+    def result_analysis(run_id):
+        """Written analysis of the DOS & band graphs of a run, computed from its result files."""
+        from masgent.utils import dos_band_analysis
+
+        run = find_run(run_id)
+        files_dir = run.files_dir.resolve()
+        gaps = sorted((p for p in run.output_files() if p.name == "band_gap.json" and not p.is_symlink()),
+                      key=lambda p: len(p.relative_to(run.files_dir).parts))
+        if not gaps:
+            return {"error": "This run has no DOS & band results to analyze."}, 404
+        base = gaps[0].parent
+        if not base.resolve().is_relative_to(files_dir):
+            abort(404)
+        try:
+            analysis = dos_band_analysis.analyze(base)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            return {"error": f"Could not analyze the graphs: {clean_paths(str(error))}"}, 422
+        prefix = base.relative_to(run.files_dir).as_posix()
+        prefix = "" if prefix == "." else prefix + "/"
+        for section in analysis["sections"]:
+            if section.get("figure"):
+                section["figure"] = prefix + section["figure"]
+            section["figures"] = [prefix + name for name in section.get("figures", [])]
+            if section.get("data_file"):
+                section["data_file"] = prefix + section["data_file"]
+        report = prefix + dos_band_analysis.ANALYSIS_MD
+        analysis["report_file"] = report if (base / dos_band_analysis.ANALYSIS_MD).is_file() else None
+        analysis["markdown"] = dos_band_analysis.to_markdown(analysis)
+        return analysis
     def search_bundled(query, symbols, cursor):
         from pymatgen.io.vasp import Poscar
 
@@ -783,9 +1237,75 @@ def register_assistant(app, manager, storage):
         chat_or_404(chat_id).cancel()
         return {"cancelled": True}
 
+    # ---- AI provider keys, entered in the browser and stored in the workspace .env like MP_API_KEY ----
+    key_attempts = []
+    key_lock = Lock()
+
+    def key_entries():
+        from core.settings import read_env_file
+
+        saved_env = read_env_file()
+        out, seen = [], set()
+        for name, spec in provider_table().items():
+            env = spec["key"]
+            if not env or env in seen or env not in AI_KEY_CHECKS:
+                continue
+            seen.add(env)
+            value = get_secret(env)
+            out.append({"key": env, "provider": name.split(" · ")[0], "models": [n for n, s in provider_table().items() if s["key"] == env],
+                        "configured": bool(value), "masked": mask(value) if value else None,
+                        "source": ("saved" if saved_env.get(env) else "environment") if value else None,
+                        "url": AI_KEY_CHECKS[env]["url"]})
+        return {"keys": out}
+
+    def known_key(body):
+        name = body.get("key_name") if isinstance(body, dict) else None
+        if name not in {spec["key"] for spec in provider_table().values()} or name not in AI_KEY_CHECKS:
+            abort(400)
+        return name
+
+    @app.get("/api/assistant/keys")
+    def assistant_keys():
+        return key_entries()
+
+    @app.post("/api/assistant/keys")
+    def assistant_set_key():
+        body = request.get_json(silent=True)
+        name = known_key(body)
+        value = body.get("value")
+        if not isinstance(value, str) or not AI_KEY_FORMAT.fullmatch(value.strip()):
+            return {"error": "That does not look like an API key. Copy the whole key from your provider's dashboard."}, 400
+        value = value.strip()
+        with key_lock:
+            now = monotonic()
+            key_attempts[:] = [when for when in key_attempts if now - when < 60]
+            if len(key_attempts) >= 8:
+                return {"error": "Too many attempts. Try again in a minute."}, 429
+            key_attempts.append(now)
+        check = AI_KEY_CHECKS[name]
+        try:
+            response = requests.get(check["verify"], headers=check["headers"](value), timeout=(4, 12), allow_redirects=False)
+        except requests.RequestException:
+            return {"error": "Could not reach the provider to check the key. Try again shortly."}, 502
+        # Google reports an invalid key as 400 API_KEY_INVALID; the others use 401/403.
+        if response.status_code in (401, 403) or (response.status_code == 400 and name == "GOOGLE_API_KEY"):
+            return {"error": "The provider rejected this key. Check that it was copied in full and is still active."}, 400
+        set_secret(name, value)
+        result = key_entries()
+        # A valid key can still be rate-limited or out of credit; it is saved, but say it was not confirmed.
+        result["verified"] = response.status_code == 200
+        return result
+
+    @app.post("/api/assistant/keys/remove")
+    def assistant_remove_key():
+        set_secret(known_key(request.get_json(silent=True)), None)
+        return key_entries()
+
 
 def validated_value(field, value, example_names, options, bounds):
     kind = field.ui.kind
+    if kind == "folder" and isinstance(value, dict) and isinstance(value.get("run"), str) and RUN_ID.fullmatch(value["run"]):
+        return {"run": value["run"]}
     if kind in {"structure", "folder", "csv"} and isinstance(value, dict):
         if isinstance(value.get("upload"), str) and isinstance(value.get("filename"), str):
             return value
@@ -978,7 +1498,7 @@ def run_data(path):
         return {"headers": ["Time (ps)", "Temperature (K)", "Total energy (eV/atom)",
                             "Potential energy (eV/atom)", "Kinetic energy (eV/atom)"],
                 "rows": [[row[key] for key in columns] for row in rows[:2000]], "truncated": len(rows) > 2000}
-    if path.name.lower() == "masgent_mlps_single.log":
+    if re.fullmatch(r"masgent_mlps_(?:single|eos_[^.]+(?:\.[0-9]+)?|elastic_.+)\.log", path.name, re.IGNORECASE):
         rows = []
         for line in path.read_text(encoding="utf-8").splitlines():
             fields = line.split()
@@ -1008,6 +1528,34 @@ def numeric_cell(cell):
         pass
     return cell[:160]
 
+
+def masgent_version():
+    try:
+        from importlib.metadata import version
+
+        return version("masgent")
+    except Exception:  # noqa: BLE001 - not installed as a package; read the source tree instead
+        match = re.search(r'^version\s*=\s*"([^"]+)"', (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text(encoding="utf-8"), re.M)
+        return match.group(1) if match else None
+
+
+AI_KEY_FORMAT = re.compile(r"[A-Za-z0-9_\-.:]{16,256}")
+_bearer = lambda key: {"Authorization": "Bearer " + key}  # noqa: E731
+# One cheap, read-only "list models" request per provider confirms a key before it is saved.
+AI_KEY_CHECKS = {
+    "OPENAI_API_KEY": {"verify": "https://api.openai.com/v1/models", "headers": _bearer,
+                       "url": "https://platform.openai.com/api-keys"},
+    "ANTHROPIC_API_KEY": {"verify": "https://api.anthropic.com/v1/models",
+                          "headers": lambda key: {"x-api-key": key, "anthropic-version": "2023-06-01"},
+                          "url": "https://console.anthropic.com/settings/keys"},
+    "GOOGLE_API_KEY": {"verify": "https://generativelanguage.googleapis.com/v1beta/models",
+                       "headers": lambda key: {"x-goog-api-key": key}, "url": "https://aistudio.google.com/apikey"},
+    "GROK_API_KEY": {"verify": "https://api.x.ai/v1/models", "headers": _bearer, "url": "https://console.x.ai/"},
+    "DEEPSEEK_API_KEY": {"verify": "https://api.deepseek.com/models", "headers": _bearer,
+                         "url": "https://platform.deepseek.com/api_keys"},
+    "DASHSCOPE_API_KEY": {"verify": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models", "headers": _bearer,
+                          "url": "https://modelstudio.console.alibabacloud.com/"},
+}
 
 PUBLIC_CATALOGS = {
     "oqmd": "https://oqmd.org/optimade/v1",

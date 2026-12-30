@@ -72,7 +72,7 @@ export function ToastProvider({ children }) {
     <div className="toasts" role="status" aria-live="polite">
       {toasts.map(t => <div key={t.id} className={`toast toast-${t.tone}${t.leaving ? ' leaving' : ''}`}
         onAnimationEnd={() => t.leaving && setToasts(list => list.filter(x => x.id !== t.id))}>
-        <Icon name={{ success: 'check', error: 'alert', info: 'info' }[t.tone] || 'info'} />
+        <Icon name={{ success: 'check', error: 'alert', warning: 'alert', info: 'info' }[t.tone] || 'info'} />
         <span>{t.message}</span>
         {t.action && <button type="button" className="toast-action" onClick={() => { t.action.run(); dismiss(t.id); }}>{t.action.label}</button>}
         <button type="button" className="icon-button" aria-label="Dismiss" onClick={() => dismiss(t.id)}><Icon name="close" size={14} /></button>
@@ -257,4 +257,14 @@ export function DropZone({ accept, file, onFile, label, required }) {
     </div>
     {error && <small className="field-error">{error}</small>}
   </>;
+}
+/** Summary tile used on the dashboard and the system page: icon, label, value and a short hint. */
+export function Stat({ icon, label, value, hint, onClick, live }) {
+  const Tag = onClick ? 'button' : 'div';
+  return <Tag className={'stat card' + (onClick ? ' interactive' : '')} onClick={onClick} type={onClick ? 'button' : undefined}>
+    {icon && <span className="stat-icon"><Icon name={icon} /></span>}
+    <span className="stat-label">{label}{live && <span className="pulse-dot" />}</span>
+    <strong className="stat-value">{value}</strong>
+    {hint && <span className="stat-hint">{hint}</span>}
+  </Tag>;
 }

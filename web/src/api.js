@@ -1,6 +1,6 @@
 /** Same-origin JSON client for the Masgent server. POSTs carry the CSRF header the server requires. */
 export async function api(path, body) {
-  const response = await fetch('/api' + path, body === undefined ? {} : {
+  const response = await fetch('./api' + path, body === undefined ? {} : {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Masgent-Request': '1' },
     body: JSON.stringify(body),

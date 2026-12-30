@@ -1470,3 +1470,86 @@ class ModelPredictionForAlCoCrFeNi(BaseModel):
         if total > 100.0:
             raise ValueError('The sum of Al, Co, Cr, Fe, and Ni contents must not exceed 100 at.%')
         return self
+
+class GenerateVaspWorkflowOfDosBand(BaseModel):
+    '''
+    Schema for generating the DOS & band structure VASP workflow (Q_Infinite DOS_Band methodology): magnetic screening or
+    electronic probe, staged relaxation, SCF, DOS, band structure and BoltzTraP2 transport, based on given POSCAR
+    '''
+
+    poscar_path: str = Field(
+        os.path.join(os.environ.get('MASGENT_SESSION_RUNS_DIR', ''), 'POSCAR'),
+        description='Path to the POSCAR file. Defaults to "POSCAR" in current directory if not provided.'
+    )
+
+    method: Literal['auto', 'pbe', 'pbeu', 'hse06'] = Field(
+        'auto',
+        description='Exchange-correlation treatment: "auto" uses PBE+U when an element has a Materials Project U value and the structure contains O or F, otherwise PBE; "pbe", "pbeu" or "hse06" force one. Defaults to "auto".'
+    )
+
+    relaxation_mode: Literal['bulk_robust', 'direct'] = Field(
+        'bulk_robust',
+        description='"bulk_robust" relaxes in stages (pre-SCF single point, ISIF=7 volume, ISIF=2 ions, ISIF=3 full cell); "direct" runs one ISIF=3 relaxation. Defaults to "bulk_robust".'
+    )
+
+    magnetic_screening: bool = Field(
+        True,
+        description='For structures with magnetic elements, compare FM and AFM (alternating, layered along a, b, c) starting states and continue with the lowest-energy one. Defaults to True.'
+    )
+
+    transport: bool = Field(
+        True,
+        description='Run BoltzTraP2 transport (conductivity and Seebeck coefficient vs temperature at -1e19, 0, +1e19 cm^-3) on the DOS-stage eigenvalues; the DOS stage then uses btp2_kppa and 1.5 x the SCF bands. Defaults to True.'
+    )
+
+    kppa_relax: int = Field(1000, description='k-points per reciprocal atom for the relaxation stages. Defaults to 1000.')
+    kppa_scf: int = Field(5000, description='k-points per reciprocal atom for the self-consistent run. Defaults to 5000.')
+    kppa_dos: int = Field(8000, description='k-points per reciprocal atom for the DOS run when transport is off. Defaults to 8000.')
+    btp2_kppa: int = Field(12000, description='k-points per reciprocal atom for the merged DOS/transport run when transport is on. Defaults to 12000.')
+    band_points: int = Field(15, description='k-points per segment of the SeeK-path band path. Defaults to 15.')
+    nedos: int = Field(5000, description='Number of DOS grid points (NEDOS). Defaults to 5000.')
+
+    @model_validator(mode='after')
+    def validator(self):
+        if not os.path.isfile(self.poscar_path):
+            raise ValueError(f'POSCAR file not found: {self.poscar_path}')
+        try:
+            _ = Structure.from_file(self.poscar_path)
+        except Exception:
+            raise ValueError(f'Invalid POSCAR file: {self.poscar_path}')
+        for name in ('kppa_relax', 'kppa_scf', 'kppa_dos', 'btp2_kppa'):
+            if not 10 <= getattr(self, name) <= 200000:
+                raise ValueError(f'{name} must be between 10 and 200000.')
+        if not 2 <= self.band_points <= 200:
+            raise ValueError('band_points must be between 2 and 200.')
+        if not 301 <= self.nedos <= 20001:
+            raise ValueError('nedos must be between 301 and 20001.')
+        return self
+
+class RunVaspWorkflowOfDosBand(BaseModel):
+    '''
+    Schema for running a generated DOS & band structure workflow on the local VASP engine (Docker)
+    '''
+
+    dos_band_dir: str = Field(..., description='Path to a generated dos_band_calculations folder (RUN_ME.sh, masgent_dos_band.py, POSCAR, POTCAR, stage INCARs).')
+    mpi_ranks: int = Field(8, ge=1, le=64, description='MPI ranks for VASP inside the container.')
+
+    @model_validator(mode='after')
+    def validator(self):
+        if not os.path.isdir(self.dos_band_dir):
+            raise ValueError(f'Folder not found: {self.dos_band_dir}')
+        return self
+
+
+class AnalyzeVaspWorkflowOfDosBand(BaseModel):
+    '''
+    Schema for analyzing a finished DOS & band structure VASP workflow
+    '''
+
+    dos_band_dir: str = Field(..., description='Path to the finished dos_band_calculations folder (02_scf, 03_dos and 04_band with their outputs; 05_btp2 when transport ran).')
+
+    @model_validator(mode='after')
+    def validator(self):
+        if not os.path.isdir(self.dos_band_dir):
+            raise ValueError(f'Folder not found: {self.dos_band_dir}')
+        return self

@@ -34,8 +34,8 @@ from core.settings import get_secret, redact
 os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 
 PROVIDERS: dict[str, dict[str, Any]] = {
-    "Masgent AI (hosted, no key)": {"key": None, "model": "gpt-5-nano", "note": "Sends prompts to the Masgent team's server (masgent-ai.onrender.com). First reply can take ~1 minute (cold start)."},
-    "OpenAI · GPT-5 Nano": {"key": "OPENAI_API_KEY", "model": "gpt-5-nano"},
+    "Masgent AI (hosted, no key)": {"key": None, "model": "gpt-6-luna", "note": "Sends prompts to the Masgent team's server (masgent-ai.onrender.com). First reply can take ~1 minute (cold start)."},
+    "OpenAI · GPT-6 Luna": {"key": "OPENAI_API_KEY", "model": "gpt-6-luna"},
     "Anthropic · Claude Sonnet 4.5": {"key": "ANTHROPIC_API_KEY", "model": "claude-sonnet-4-5"},
     "Google · Gemini 2.5 Flash": {"key": "GOOGLE_API_KEY", "model": "gemini-2.5-flash"},
     "xAI · Grok 4.1 Fast": {"key": "GROK_API_KEY", "model": "grok-4-1-fast-non-reasoning"},
@@ -58,7 +58,7 @@ def build_model(provider: str):  # noqa: ANN201
 
     if provider.startswith("Masgent"):
         return OpenAIChatModel(spec["model"], provider=OpenAIProvider(base_url="https://masgent-ai.onrender.com/v1",
-                                                                      api_key=get_secret("OPENAI_API_KEY") or "not-needed"))
+                                                                      api_key="not-needed"))
     if provider.startswith("OpenAI"):
         return OpenAIChatModel(spec["model"], provider=OpenAIProvider(api_key=key))
     if provider.startswith("Anthropic"):
@@ -163,7 +163,11 @@ class ChatSession:
             from core.registry import discover_tools
 
             wrapped = [self._wrap(name, getattr(mtools, name)) for name in discover_tools()]
+            from importlib.util import find_spec
+            missing = [pkg for pkg in ("icet", "optuna", "torch") if find_spec(pkg) is None]
             prompt = load_system_prompts() + (
+                "\nServer packages missing: " + (", ".join(missing) or "none of icet, optuna, torch") +
+                ". If icet is missing, SQS cannot run. Direct users to its Example instead. Never claim a job ran without a tool result. "
                 "\n\nUI NOTE: The user approves plans with an Approve button in the interface; a tool may answer "
                 "'not approved yet' if you call it before approval. Paths starting with {SESSION} refer to the current session folder."
             )
@@ -228,9 +232,16 @@ class ChatSession:
     def _run_turn(self, text: str) -> None:
         turn = self.turns[-1]
         try:
-            asyncio.run(self._stream(text, turn))
+            if getattr(self, "_no_quota", False):
+                turn.text = local_guide(text)
+            else:
+                asyncio.run(self._stream(text, turn))
         except Exception as e:  # noqa: BLE001
             turn.error = redact(f"{type(e).__name__}: {e}")
+            if not turn.tool_runs and not turn.text and any(code in str(e) for code in ("credit_balance_exhausted", "insufficient_quota")):
+                self._no_quota = True
+                turn.text = local_guide(text)
+                turn.error = None
         finally:
             ran_tools = any(t["tool"] not in READ_ONLY_TOOLS for t in turn.tool_runs)
             if ran_tools:
@@ -265,3 +276,40 @@ class ChatSession:
         obj["ts"] = dt.datetime.now().isoformat(timespec="seconds")
         with open(self.dir / "conversation.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(obj, ensure_ascii=False) + "\n")
+
+
+def local_guide(text):
+    """Read-only catalog help when a provider has no quota."""
+    from importlib.util import find_spec
+    from core.catalog import CATALOG
+
+    query = text.lower().replace("×", "x")
+    words = set(re.findall(r"[a-z0-9]+", query)) - {
+        "how", "what", "the", "with", "for", "can", "generate", "run", "and", "from", "tool", "here"}
+    entries = []
+    aliases = {"generate_sqs_from_poscar": {"sqs", "icet"},
+               "generate_supercell_from_poscar": {"supercell", "supercells"},
+               "run_simulation_using_mlps": {"mlp", "chgnet"}}
+    for item in CATALOG:
+        tokens = set(re.findall(r"[a-z0-9]+", item.title.lower())) | aliases.get(item.id, set())
+        hits = {w for w in words & tokens if len(w) > 2}
+        if not hits:
+            continue
+        message = item.summary
+        if item.id == "generate_supercell_from_poscar":
+            message += " Multiply the starting site count by each repeat factor."
+            count = re.search(r"\b(\d{1,6})\s+(?:[a-z]{1,2}\s+)?(?:atoms|sites)\b", query)
+            repeat = re.search(r"\b(\d{1,3})\s*x\s*(\d{1,3})\s*x\s*(\d{1,3})\b", query)
+            if count and repeat:
+                n, a, b, c = map(int, (count[1], *repeat.groups()))
+                if min(n, a, b, c) > 0:
+                    message += f" {n} × {a} × {b} × {c} = **{n*a*b*c} atoms** before defects."
+        for package in ("icet", "optuna", "torch"):
+            if package in item.needs and find_spec(package) is None:
+                message += f" This tool is unavailable because {package} is missing. Open the tool's Example to preview the workflow."
+        if "PSP" in item.needs:
+            message += " Local generation requires a licensed POTCAR library. Check System status."
+        entries.append((len(hits), f"**{item.title}** — {message}"))
+    rows = [msg for _, msg in sorted(entries, key=lambda x: -x[0])[:4]]
+    return "\n\n".join(["**Local guide** · AI provider out of credits. No job submitted."] +
+                       (rows or ["Enter a tool name such as Supercell, SQS or Model design. For AI responses, select a funded provider in a new chat."]))

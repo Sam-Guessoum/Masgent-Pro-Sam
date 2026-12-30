@@ -4,6 +4,7 @@ COPY web/package*.json ./
 RUN npm ci
 COPY web/index.html ./
 COPY web/public ./public
+COPY web/vite.config.js ./
 COPY web/src ./src
 RUN npm run build
 
@@ -20,6 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /
        fi \
     && useradd --create-home --uid 10001 masgent \
     && mkdir /data && chown masgent:masgent /data
+COPY pyproject.toml ./
 COPY src ./src
 COPY streamlit_app/core ./streamlit_app/core
 COPY streamlit_app/assets/structures ./streamlit_app/assets/structures

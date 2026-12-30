@@ -1,9 +1,13 @@
+import { RunDetail } from './library.jsx';
+import { MaterialsExplorer } from '../materials.jsx';
+import { MlpBenchmark } from '../benchmark.jsx';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api, encodeFile } from '../api.js';
 import { useWorkspace } from '../context.js';
 import { AimdPanel } from './aimd.jsx';
 import { NebPanel } from './neb.jsx';
 import { ApiKeyForm } from './apikey.jsx';
+import { DosBandRunPanel, isDosBandTool } from '../analysis.jsx';
 import { DropZone, EmptyState, Icon, Markdown, groupIcons, navigate, runtimeLabels, useToast } from '../ui.jsx';
 
 const PREFILL_KEY = 'masgent-prefill';
@@ -63,7 +67,199 @@ const AIMD_TOOL = 'generate_vasp_workflow_of_aimd';
 // Tools whose page can also build a job and submit it to the cluster.
 const CLUSTER_PANELS = { [AIMD_TOOL]: AimdPanel, generate_vasp_workflow_of_neb: NebPanel };
 
+const qLinks = {
+  generate_surface_slab_from_poscar: 4, generate_interface_from_poscars: 6, generate_sqs_from_poscar: 3,
+  generate_vasp_poscar_with_vacancy_defects: 1, generate_vasp_poscar_with_interstitial_defects: 1,
+  generate_vasp_poscar_with_substitution_defects: 1,
+  generate_vasp_workflow_of_eos: 0, analyze_vasp_workflow_of_eos: 0,
+  generate_vasp_workflow_of_elastic_constants: 0, analyze_vasp_workflow_of_elastic_constants: 0,
+};
+
+const models = [
+ ['Near-equilibrium energy','Volume (Å³)','Energy (eV)','Cell volume (Å³)|Bulk modulus (GPa)|Minimum energy (eV)',[16,120,-5],'Quadratic expansion near equilibrium at fixed temperature. Supply a relaxed volume and a measured or fitted bulk modulus.'],
+ ['Defect energy','Fermi level (eV)','Formation energy (eV)','Formation energy at VBM (eV)|Integer charge|Band gap (eV)',[1.7,-1,2],'Adds charge times Fermi level to the corrected formation energy at the valence band maximum.'],
+ ['Reaction free energy','Temperature (K)','ΔG (kJ/mol)','ΔH (kJ/mol)|ΔS (J/mol/K)',[-95,-82],'Uses ΔG = ΔH − TΔS with constant enthalpy and entropy. Negative values favor products at the specified reference conditions.'],
+ ['Binary pair mismatch','Atomic fraction','Absolute error','Fraction of species A (0–1)|Measured pair correlation (−1 to 1)',[0.35,0.15],'Compares a measured ±1 spin correlation with the random binary target (2x − 1)². The curve varies composition at fixed measured correlation.'],
+ ['Mean adsorption energy','Adsorbates','eV per adsorbate','Covered slab (eV)|Clean slab (eV)|Reference per adsorbate (eV)|Adsorbate count',[-114,-100,-5,2],'Subtract the clean slab and adsorbate reference energies from the covered slab energy. Use compatible cells and settings.'],
+ ['Average insertion voltage','Transferred electrons','Voltage (V)','Initial energy (eV)|Final energy (eV)|Metal per atom (eV)|Inserted atoms',[-20,-26,-2,1],'Monovalent insertion at 0 K. Uses the negative insertion energy per electron with a metal reference. Match host cell sizes.'],
+ ['Work of adhesion','Total area (Å²)','Adhesion (J/m²)','Separated slabs combined (eV)|Joined cell (eV)|Total interface area (Å²)',[-90,-96,48],'Divides the energy gained by joining slabs by total interface area. Multiply the cell face area by the number of equivalent interfaces.']
+];
+
+function saveText(name,text,type) {
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([text],{type})); a.download=name; a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+
+function Chart({points,title,x,y}) {
+  const ref=useRef(null);
+  const xs=points.map(p=>p[0]), ys=points.map(p=>p[1]);
+  const axis=(vs,i)=>Math.min(...vs)+(Math.max(...vs)-Math.min(...vs))*i/4;
+  const pos=(v,vs)=>axis(vs,4)===axis(vs,0) ? 0.5 : (v-axis(vs,0))/(axis(vs,4)-axis(vs,0));
+  const fmt=v=>Number(v.toPrecision(5));
+  return <div>
+    <svg ref={ref} xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 335" width="100%" role="img" aria-label={title} style={{background:'#f8fafc',borderRadius:12}}>
+      <rect width="640" height="335" fill="#f8fafc"/>
+      <g fontFamily="sans-serif" fill="#18334a" fontSize="13">
+        <text x="24" y="28" fontWeight="bold">{title}</text><text x="24" y="52">{y}</text>
+        {[0,1,2,3,4].map(i=><g key={i}>
+          <path stroke="#d5e1ec" d={'M105 '+(265-48*i)+' H585'}/>
+          <text x="95" y={269-48*i} textAnchor="end">{fmt(axis(ys,i))}</text>
+          <text x={105+i*120} y="287" textAnchor="middle">{fmt(axis(xs,i))}</text>
+        </g>)}
+        <text x="345" y="316" textAnchor="middle">{x}</text>
+        <polyline fill="none" stroke="#087e85" strokeWidth="2" points={points.map(([a,b])=>[105+480*pos(a,xs),265-192*pos(b,ys)].join(',')).join(' ')}/>
+        {points.map(([a,b],i)=><circle key={i} cx={105+480*pos(a,xs)} cy={265-192*pos(b,ys)} r="4" fill="#2454b4"><title>{fmt(a)} · {fmt(b)}</title></circle>)}
+      </g>
+    </svg>
+    <div className="presets"><button className="preset" type="button" onClick={()=>saveText('plot.svg',ref.current.outerHTML,'image/svg+xml')}>Download plot</button>
+    <button className="preset" type="button" onClick={()=>saveText('points.csv',[x+','+y,...points.map(p=>p.slice(0,2).join(','))].join('\n'),'text/csv')}>Download CSV</button></div>
+  </div>;
+}
+
+function EnergyPanel({file}) {
+  const [result,set]=useState(null),[error,warn]=useState(''),[busy,wait]=useState(false);
+  async function execute(mode,csv){
+    wait(true);warn('');
+    try {
+      if(csv){
+        if(csv.size>100000) throw Error('Select the energies.csv produced by your job.');
+        const [header,...lines]=(await csv.text()).trim().split(/\r?\n/);
+        const points=lines.map(line=>line.split(',').map(v=>v.trim()?Number(v):NaN));
+        if(header!=='volume_A3,energy_eV'||![1,5].includes(points.length)||points.some(p=>p.length!==2||!p.every(Number.isFinite)||p[0]<=0))
+          throw Error('Expected a complete single-point or five-volume energies.csv.');
+        set({title:'VASP · imported PBE energies',points});
+      } else {
+        const data=await api('/cell-energy',{mode,filename:file.name,upload:await encodeFile(file)});
+        if(data.reason) throw Error(data.reason);
+        if(data.script) saveText('masgent-'+mode+'.slurm',data.script,'text/plain');
+        else set({title:'EMT · estimated energy',points:data.points});
+      }
+    }catch(e){warn(e.message);}finally{wait(false);}
+  }
+  return <section className="card inset stack">
+    <strong>Structure energy</strong>
+    <p>Upload a crystal above to compute energies at fixed atomic positions. Compare energies only within the same method and composition.</p>
+    <button className="btn btn-primary" type="button" disabled={!file||busy} onClick={()=>execute('emt')}>Instant · scan five volumes</button>
+    <small>Effective medium theory for Al, Cu, Ag, Au, Ni, Pd and Pt · up to 64 atoms. Screening estimate only.</small>
+    <details><summary>Advanced · VASP on Turing</summary>
+      <p>Download a Slurm script. Review the PBE settings before running. These nonmagnetic static calculations use default elemental potentials, a 520 eV cutoff and 0.3 Å⁻¹ k-point spacing. Check convergence and spin requirements for your system.</p>
+      <div className="presets">{['static','scan'].map(mode=><button type="button" className="preset" key={mode} disabled={busy||!file} onClick={()=>execute(mode)}>Download {mode==='static'?'single point':'five-volume scan'}</button>)}</div>
+      <p>Upload the script through <a href="https://ondemand.turing.wpi.edu/" target="_blank" rel="noreferrer">WPI OnDemand</a>. In its directory run <code>sbatch masgent-scan.slurm</code> or <code>sbatch masgent-static.slurm</code>. The script uses $HOME/PBE54 or VASP_PP_PATH and requests four tasks for 30 minutes. Monitor with <code>squeue --me</code>.</p>
+      <p>After completion download energies.csv from the pbe-JOBID folder. Import it below to plot the results.</p>
+    </details>
+    <button type="button" className="btn" disabled={busy} onClick={()=>{warn('');set({title:'Example · Al₄ · VASP PBE · Turing 2869639',points:[[61.93,-14.98982695],[63.91,-15.04208251],[65.89,-15.06366937],[67.86,-15.05615924],[69.84,-15.02245527]]});}}>View aluminum VASP example</button>
+    <label>Import energies.csv <input type="file" accept=".csv" disabled={busy} onChange={e=>{const f=e.target.files[0];if(f)execute('',f);e.target.value='';}}/></label>
+    {busy && <p role="status">Processing…</p>}{error && <p role="alert">{error}</p>}
+    {result && <><Chart {...result} x="Cell volume (Å³)" y="Cell energy (eV)"/>
+      <table><thead><tr><th>Å³</th><th>eV</th></tr></thead><tbody>{result.points.map(([v,e],i)=><tr key={i}><td>{v.toFixed(4)}</td><td>{e.toFixed(6)}</td></tr>)}</tbody></table></>}
+  </section>;
+}
+
+function Calculator({index}) {
+  const [crystal,setCrystal]=useState(null);
+  const [title,x,y,fields,defaults,help]=models[index];
+  const [values,set]=useState(defaults), [points,plot]=useState(null), [error,warn]=useState(''), [cell,load]=useState(null), [busy,wait]=useState(false);
+  function update(i,v){set(values.map((a,j)=>i===j?v:a));plot(null);warn('');}
+  async function run(file){
+    wait(true);warn('');plot(null);
+    try {
+      if(file){setCrystal(null);load(null);load(await api('/q-cell',{filename:file.name,upload:await encodeFile(file)}));setCrystal(file);}
+      else plot((await api('/q-calculate/'+index,{values:values.map(Number)})).points);
+    } catch(e){warn(e.message);} finally {wait(false);}
+  }
+  return <div className="card inset stack">
+    <strong>{title}</strong>
+    <details><summary>About this tool</summary><p>{help}</p><p>Uses supplied values. A structure provides geometry and composition only. Obtain energies separately from consistent calculations.</p></details>
+    <label>Inspect a POSCAR or CIF <input type="file" disabled={busy} onChange={e=>{const f=e.target.files[0];if(f)run(f);e.target.value='';}}/></label>
+    {cell && <div>{cell.formula} · {cell.sites} sites · {cell.volume.toFixed(3)} Å³ · ab face {cell.area.toFixed(3)} Å²
+      {index===0 && <button type="button" onClick={()=>update(0,cell.volume)}>Use volume</button>}
+      {index===6 && <button type="button" onClick={()=>update(2,cell.area)}>Use one face</button>}
+      {index===3 && Object.entries(cell.fractions).map(([el,v])=><button type="button" key={el} onClick={()=>update(0,v)}>Use {el} fraction</button>)}
+    </div>}
+    <EnergyPanel key={crystal ? crystal.name+crystal.lastModified : "empty"} file={crystal}/>
+    <small>Illustrative starting values · replace with your inputs</small>
+    <form className="stack" onSubmit={e=>{e.preventDefault();run();}}>
+      {fields.split('|').map((f,i)=><label key={f}>{f} <input type="number" step="any" required disabled={busy} value={values[i]} onChange={e=>update(i,e.target.value)}/></label>)}
+      <button className="btn btn-primary" disabled={busy}>{busy?'Working…':'Calculate'}</button>
+    </form>
+    {error && <p role="alert">{error}</p>}
+    {points && <><strong>{y} · {points.length===1?points[0][1].toPrecision(6):Math.min(...points.map(p=>p[1])).toPrecision(5)+' to '+Math.max(...points.map(p=>p[1])).toPrecision(5)}</strong>
+      {index===3 && <p>Selected mismatch {Math.abs((2*Number(values[0])-1)**2-Number(values[1])).toPrecision(5)}</p>}
+      <Chart points={points} title={title} x={x} y={y}/></>}
+  </div>;
+}
+
+
+const examples = [
+ [[0,0],[200,-0.004],[400,-0.016],[600,-0.036],[800,-0.064],[1000,-0.1]],
+ [[0.1,1.6],[0.4,1.15],[0.8,0.9],[1.2,1.05],[1.6,1.5]],
+ [[300,-115],[500,-93],[700,-71],[900,-49],[1100,-27],[1300,-5]],
+ [[16,0.21],[32,0.13],[48,0.09],[64,0.08],[96,0.046],[128,0.035]],
+ [[0.125,-2.2],[0.25,-2.1],[0.5,-1.85],[0.75,-1.44],[1,-0.9]],
+ [[0,4.2],[0.25,4.2],[0.25,3.9],[0.6,3.9],[0.6,3.55],[1,3.55]],
+ [[1.5,-0.4],[1.8,1.1],[2,1.6],[2.2,1.4],[2.6,0.8],[3,0.35],[4,0.05]]
+];
+
+function QResults({ tool }) {
+  const { catalog } = useWorkspace();
+  const index = tool.qIndex ?? qLinks[tool.id];
+  const spec = catalog.tools.find(t => t.qIndex === index);
+  const [figure, choose] = useState(tool.id.includes('elastic_constants') ? 3 : 1);
+  const [failed, fail] = useState(false);
+  const [result, show] = useState(null);
+  const [error, warn] = useState('');
+  const [busy, wait] = useState(false);
+  const [group, select] = useState(0);
+  const path = '/q-results/' + index;
+  const image = './api' + path + '/' + figure;
+  const json = spec.files[0].endsWith('.json');
+  async function read(file) {
+    wait(true); warn(''); show(null); select(0);
+    try {
+      if (file && file.size > 2000000) throw Error('Select a file under 2 MB.');
+      let text;
+      if (file) text = await file.text();
+      else {
+        const response = await fetch('./api' + path + '/0');
+        if (!response.ok) throw Error((await response.json()).error);
+        text = await response.text();
+      }
+      show({ ...await api(path, { text }), source: file ? file.name : spec.files[0].split('/').pop() });
+    } catch (e) { warn(e.message); } finally { wait(false); }
+  }
+  const points = result?.series[group].points || [];
+  return <details className="card inset" open={tool.qIndex != null || !!tool.unavailable}>
+    <summary><strong>Examples{spec.examplesEnabled && !failed ? ' · '+spec.label : ''}</strong></summary>
+    <div className="stack">
+      {spec.examplesEnabled && <div className="presets">{spec.files.slice(1).map((f,i) =>
+        <button type="button" className="preset" key={f} aria-pressed={figure === i+1}
+          onClick={() => { choose(i+1); fail(false); }}>{f.split('/').pop().replace('.png','').replaceAll('_',' ')}</button>)}</div>}
+      {spec.examplesEnabled && !failed ? <><img key={image} alt={spec.label} width="100%" loading="lazy" src={image} onError={() => fail(true)} /><a href={image} download={spec.files[figure].split('/').pop()}>Download figure</a></> :
+        <Chart title={'Illustrative example · '+spec.title} x={spec.x} y={spec.y} points={examples[index]}/>}
+      <p>Plot {spec.y} against {spec.x} from {json ? 'a JSON array with name and temperature_profile for each reaction' : 'a CSV with these column names'}.</p>
+      {spec.examplesEnabled && <button type="button" className="btn" disabled={busy} onClick={() => read(null)}>{busy ? 'Reading…' : 'Analyze example'}</button>}
+      <label>Analyze your results on this server <input type="file" disabled={busy} accept={json ? '.json' : '.csv'}
+        onChange={e => { const f=e.target.files[0]; if(f) read(f); e.target.value=''; }} /></label>
+      {error && <p role="alert">{error}</p>}
+      {result && <>
+        <strong>{result.source} · {points.length} points · {result.skipped} skipped overall</strong>
+        {json && <label>Reaction <select value={group} onChange={e=>select(Number(e.target.value))}>{result.series.map((s,i)=><option key={i} value={i}>{s.name}</option>)}</select></label>}
+        <Chart points={points} title={spec.title} x={spec.x} y={spec.y}/>
+        <details><summary>View data</summary><div style={{maxHeight:300,overflow:'auto'}}><table><thead><tr><th>Record / start</th><th>{spec.x}</th><th>{spec.y}</th></tr></thead>
+          <tbody>{points.map(([a,b,id],i)=><tr key={i}><td>{id}</td><td>{a}</td><td>{b}</td></tr>)}</tbody></table></div></details>
+      </>}
+    </div>
+  </details>;
+}
+
 function ToolPanel({ tool }) {
+  if (tool.qIndex != null) return <section className="tool-panel card stack"><h2>{tool.title}</h2><p>{tool.description}</p><Calculator index={tool.qIndex}/><QResults tool={tool} /></section>;
+  return <StandardTool tool={tool} />;
+}
+
+function StandardTool({ tool }) {
+  const catalogHasResults = useWorkspace().catalog.tools.some(t => t.qIndex != null);
   const [showHelp, setShowHelp] = useState(false);
   const [filesOnly, setFilesOnly] = useState(false);
   const ClusterPanel = CLUSTER_PANELS[tool.id];
@@ -72,7 +268,7 @@ function ToolPanel({ tool }) {
     <div className="tool-panel-head">
       <div>
         <h2 id="tool-title">{tool.title}</h2>
-        <p className="muted">{tool.description}</p>
+        <p className="muted">{toolGuide[tool.id] || tool.description}</p>
       </div>
       {!onCluster && <div className="chips">
         <span className={'chip runtime-' + tool.runtime}><Icon name="clock" size={13} /> {runtimeLabels[tool.runtime] || tool.runtime}</span>
@@ -83,22 +279,26 @@ function ToolPanel({ tool }) {
       <button type="button" role="radio" aria-checked={!filesOnly} onClick={() => setFilesOnly(false)}>Run on the cluster</button>
       <button type="button" role="radio" aria-checked={filesOnly} onClick={() => setFilesOnly(true)}>Generate VASP files only</button>
     </div>}
-    {tool.help && !onCluster && <div className={'help-box' + (showHelp ? ' open' : '')}>
+    {(tool.help || toolGuide[tool.id] || tool.description) && !onCluster && <div className={'help-box' + (showHelp ? ' open' : '')}>
       <button type="button" className="help-toggle" aria-expanded={showHelp} onClick={() => setShowHelp(!showHelp)}>
         <Icon name="info" size={16} /> About this tool <Icon name="chevron" size={14} className="chev" />
       </button>
-      <div className="help-body"><div><Markdown text={tool.help} /></div></div>
+      <div className="help-body"><div><Markdown text={tool.help || toolGuide[tool.id] || tool.description} /></div></div>
     </div>}
     {tool.unavailable && tool.id === 'generate_vasp_poscar' ? <div className="card inset"><ApiKeyForm /></div> : null}
     {tool.unavailable && tool.id !== 'generate_vasp_poscar' ? <div className="alert alert-warning"><Icon name="alert" size={18} />
       <div><strong>This tool needs server setup.</strong><p>{tool.unavailable}</p><a href="#/system">Check system status</a></div></div> : null}
+    {qLinks[tool.id] != null && catalogHasResults ? <QResults tool={tool} /> : <ReferenceFigures tool={tool} />}
+    {tool.id === "run_simulation_using_mlps" && <MlpBenchmark />}
     {onCluster ? <ClusterPanel /> : !tool.unavailable && <ToolForm tool={tool} />}
   </section>;
 }
 
 function defaultsFor(tool, examples, material) {
+  const paired = tool.fields.filter(f => f.kind === 'structure').length > 1;
+  const pair = paired && tool.presets?.[0]?.values;
   return Object.fromEntries(tool.fields.map(field => {
-    if (field.kind === 'structure') return [field.name, material || examples[0] || ''];
+    if (field.kind === 'structure') return [field.name, paired ? pair?.[field.name] || '' : material || examples[0] || ''];
     if (['folder', 'csv', 'file'].includes(field.kind)) {
       if (field.options?.length) {
         const preferred = field.name.startsWith('output') ? field.options.find(option => /output/i.test(option)) : null;
@@ -138,6 +338,8 @@ function ToolForm({ tool }) {
     } catch { /* ignore malformed prefill */ }
     return base;
   });
+  const [browse, setBrowse] = useState(null);
+  const [runId, setRunId] = useState('');
   const [uploads, setUploads] = useState({});
   const [label, setLabel] = useState('');
   const [busy, setBusy] = useState(false);
@@ -167,7 +369,7 @@ function ToolForm({ tool }) {
       const result = await api('/runs', { tool: tool.id, params, label: label.trim() });
       toast(`${tool.title} submitted.`, { tone: 'success' });
       refreshRuns();
-      navigate('results', result.run_id);
+      setRunId(result.run_id);
     } catch (err) {
       if (err.status === 401) reportError(err);
       else setError(err.message);
@@ -195,14 +397,24 @@ function ToolForm({ tool }) {
     });
   }, [hostElements, tool]);
 
-  return <form className="tool-form" onSubmit={submit} noValidate={false}>
+  return <>
+  {browse && <section>
+    <button className="btn btn-ghost" onClick={() => setBrowse(null)}>Back to inputs</button>
+    <h3>Choose {browse.label}</h3>
+    <MaterialsExplorer api={api} onError={reportError} useMaterial={id => {
+      set(browse.name, id);
+      setUploads(prev => ({ ...prev, [browse.name]: undefined }));
+      setBrowse(null);
+    }} />
+  </section>}
+  <div hidden={Boolean(browse)}><form className="tool-form"  onSubmit={submit} noValidate={false}>
     {tool.presets?.length > 0 && <div className="presets">
       <span className="presets-label"><Icon name="sparkle" size={14} /> Presets</span>
       {tool.presets.map(preset => <button key={preset.name} type="button" className="preset" aria-pressed={activePreset === preset.name}
         onClick={() => applyPreset(preset)}>{preset.name}</button>)}
     </div>}
     <div className="form-grid">
-      {fields.map(field => <Field key={field.name} field={field} value={values[field.name]} set={value => set(field.name, value)}
+      {fields.map(field => <Field key={field.name} field={field} browse={() => setBrowse(field)} value={values[field.name]} set={value => set(field.name, value)}
         upload={uploads[field.name]} setUpload={file => setUploads(current => ({ ...current, [field.name]: file }))}
         examples={catalog.examples} material={material} structure={structureOf(field.structure_field)}
         structureElements={structureOf()?.elements} />)}
@@ -221,7 +433,9 @@ function ToolForm({ tool }) {
       </div>
     </div>
     {error && <p className="alert alert-error shake" role="alert"><Icon name="alert" size={16} /> {error}</p>}
-  </form>;
+  </form></div>
+  {runId && !browse && (isDosBandTool(tool.id) ? <DosBandRunPanel key={runId} runId={runId} api={api} catalog={catalog} onError={reportError} onRunsChanged={refreshRuns} /> : <RunDetail key={runId} runId={runId} onChanged={refreshRuns} />)}
+  </>;
 }
 
 function coerce(field, value) {
@@ -236,14 +450,14 @@ function coerce(field, value) {
   return value;
 }
 
-function Field({ field, value, set, upload, setUpload, examples, material, structure, structureElements }) {
+function Field({ field, browse, value, set, upload, setUpload, examples, material, structure, structureElements }) {
   const id = 'f-' + field.name;
   const hint = field.help && <small className="field-hint"><Markdown text={field.help} /></small>;
   const wide = ['textarea', 'sqs', 'structure', 'folder', 'csv'].includes(field.kind);
   let control;
 
   if (field.kind === 'structure' || field.kind === 'folder' || field.kind === 'csv' || field.kind === 'file') {
-    let options = field.kind === 'structure' ? (material ? [material, ...examples.filter(name => name !== material)] : examples) : field.options || [];
+    let options = field.kind === 'structure' ? [...new Set([value, material, ...examples].filter(Boolean))] : field.options || [];
     const optionLabel = option => option === material && option.includes(':')
       ? `${option.slice(option.indexOf(':') + 1)} · ${option.split(':')[0].toUpperCase()} (from explorer)` : option;
     const accept = { structure: '.cif,.vasp,.poscar,.contcar,POSCAR,CONTCAR', folder: '.zip', csv: '.csv' }[field.kind];
@@ -254,6 +468,7 @@ function Field({ field, value, set, upload, setUpload, examples, material, struc
         {!value && !upload && <option value="" disabled>Choose…</option>}
         {options.map(option => <option key={option} value={option}>{optionLabel(option)}</option>)}
       </select>}
+      {field.kind === 'structure' && <button type="button" className="btn btn-ghost" onClick={browse}>Browse crystals</button>}
       {accept && <DropZone accept={accept} file={upload} onFile={setUpload} required={!options.length}
         label={{ structure: 'Upload POSCAR or CIF', folder: 'Upload VASP outputs (ZIP)', csv: 'Upload CSV' }[field.kind]} />}
     </div>;
@@ -365,3 +580,301 @@ function SqsEditor({ value, set, elements }) {
   </div>;
 }
 
+
+const toolGuide = {
+  "convert_structure_format": "Save a crystal in another file format for use in a different simulation package.",
+  "convert_poscar_coordinates": "Switch between fractional and Cartesian atomic coordinates in a POSCAR.",
+  "generate_supercell_from_poscar": "Repeat a crystal along each axis to make room for defects or larger simulations.",
+  "generate_vasp_poscar_with_vacancy_defects": "Remove selected atoms to model empty lattice sites.",
+  "generate_vasp_poscar_with_substitution_defects": "Replace host atoms with another element to study doping.",
+  "generate_vasp_poscar_with_interstitial_defects": "Place extra atoms in gaps between lattice sites.",
+  "generate_surface_slab_from_poscar": "Cut a bulk crystal along a chosen plane and add a vacuum layer.",
+  "customize_vasp_kpoints_with_accuracy": "Choose how densely VASP samples reciprocal space to balance accuracy and cost.",
+  "generate_interface_from_poscars": "Match two crystal surfaces and stack them to model their interface.",
+  "generate_vasp_poscar": "Find a crystal by chemical formula and save its structure as a POSCAR.",
+  "generate_vasp_inputs_from_poscar:incar": "Create the settings file that tells VASP which calculation to perform.",
+  "generate_vasp_inputs_from_poscar": "Prepare the structure, settings, sampling grid and pseudopotentials for a VASP run.",
+  "generate_vasp_workflow_of_convergence_tests": "Prepare several cutoff energies and sampling grids to test when the energy settles.",
+  "generate_vasp_workflow_of_eos": "Prepare compressed and expanded cells to find the equilibrium volume.",
+  "generate_vasp_workflow_of_elastic_constants": "Generate strained cells to measure how a crystal resists deformation.",
+  "generate_vasp_workflow_of_aimd": "Set up atomic motion at selected temperatures or submit a job to a connected cluster.",
+  "generate_vasp_workflow_of_neb": "Build intermediate images between two structures to study an atomic migration path.",
+  "generate_vasp_workflow_of_dos_band": "Prepare calculations for electronic bands and the density of available states.",
+  "run_vasp_workflow_of_dos_band": "Run a prepared workflow on the configured local VASP engine and inspect the resulting bands and density of states.",
+  "analyze_vasp_workflow_of_convergence_tests": "Compare completed runs to find a cutoff and sampling grid that give stable energies.",
+  "analyze_vasp_workflow_of_eos": "Fit energy versus volume to estimate the equilibrium volume and bulk modulus.",
+  "analyze_vasp_workflow_of_elastic_constants": "Convert stress responses into a stiffness matrix and elastic moduli.",
+  "analyze_vasp_workflow_of_aimd": "Track how far atoms move over time to estimate diffusion.",
+  "analyze_vasp_workflow_of_neb": "Find the energy barrier along a migration path from completed image calculations.",
+  "analyze_vasp_workflow_of_dos_band": "Inspect electronic energy levels and the density of states from VASP outputs.",
+  "analyze_features_for_machine_learning": "Check which input features vary together before training a model.",
+  "reduce_dimensions_for_machine_learning": "Compress many correlated features into fewer coordinates while retaining important variation.",
+  "generate_vasp_inputs_hpc_slurm_script": "Write a Slurm script specifying resources and commands for a cluster job.",
+  "generate_sqs_from_poscar": "Build an alloy cell that approximates random atomic mixing at a chosen composition.",
+  "augment_data_for_machine_learning": "Generate synthetic training rows to supplement a small dataset.",
+  "design_model_for_machine_learning": "Compare model settings across trials to find a promising configuration.",
+  "train_model_for_machine_learning": "Fit a model to labelled data and compare predictions with reference values.",
+  "retrain_model_for_machine_learning": "Update an existing model with additional observations.",
+  "model_prediction_for_AlMgSiSc": "Estimate mechanical properties for a scandium-modified aluminium alloy.",
+  "model_prediction_for_AlCoCrFeNi": "Estimate phase stability and elastic properties for a high-entropy alloy.",
+  "run_simulation_using_mlps": "Use a trained potential to estimate energy, stiffness or atomic motion without running VASP."
+};
+
+const figureIndex = {
+  "encut_tests": [
+    "Plane-wave cutoff convergence",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/1.%20Density%20Functional%20Theory%20(DFT)%20Simulations/1.3%20Standard%20VASP%20Workflow%20Preparation%20and%20Output%20Analysis/convergence_tests/encut_tests.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "kpoint_tests": [
+    "K-point sampling convergence",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/1.%20Density%20Functional%20Theory%20(DFT)%20Simulations/1.3%20Standard%20VASP%20Workflow%20Preparation%20and%20Output%20Analysis/convergence_tests/kpoint_tests.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "eos_curve": [
+    "Energy\u2013volume fit",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/1.%20Density%20Functional%20Theory%20(DFT)%20Simulations/1.3%20Standard%20VASP%20Workflow%20Preparation%20and%20Output%20Analysis/eos_calculations/eos_curve.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "elastic": [
+    "Elastic stiffness \u00b7 Hill bulk modulus 173.31 GPa, shear modulus 66.07 GPa",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/1.%20Density%20Functional%20Theory%20(DFT)%20Simulations/1.3%20Standard%20VASP%20Workflow%20Preparation%20and%20Output%20Analysis/elastic_constants/elastic_constants.txt",
+    "Replotted from IMPDGroup/Masgent \u00b7 elastic_constants.txt"
+  ],
+  "aimd_arrhenius_plot": [
+    "Diffusion versus inverse temperature",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/1.%20Density%20Functional%20Theory%20(DFT)%20Simulations/1.3%20Standard%20VASP%20Workflow%20Preparation%20and%20Output%20Analysis/aimd_simulations/aimd_arrhenius_plot.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "neb_energy_profile": [
+    "Migration energy along the reaction path",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/1.%20Density%20Functional%20Theory%20(DFT)%20Simulations/1.3%20Standard%20VASP%20Workflow%20Preparation%20and%20Output%20Analysis/neb_calculations/neb_energy_profile.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "study_history": [
+    "Optuna trial history",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/3.%20Simple%20Machine%20Learning%20for%20Materials%20Science/machine_learning/ml_model_design/study_history.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "study_importance": [
+    "Hyperparameter importance",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/3.%20Simple%20Machine%20Learning%20for%20Materials%20Science/machine_learning/ml_model_design/study_importance.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "correlation_matrix": [
+    "Feature correlations",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/3.%20Simple%20Machine%20Learning%20for%20Materials%20Science/machine_learning/ml_feature_analysis/correlation_matrix.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "loss": [
+    "Training and validation loss",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/3.%20Simple%20Machine%20Learning%20for%20Materials%20Science/machine_learning/ml_model_training/loss.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "pred_vs_true_fcc_hf": [
+    "Predicted versus reference formation enthalpy",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/3.%20Simple%20Machine%20Learning%20for%20Materials%20Science/machine_learning/ml_model_training/pred_vs_true_fcc_hf.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "md_log": [
+    "Molecular dynamics trajectory",
+    "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/2.%20Fast%20Simulations%20Using%20Machine%20Learning%20Potentials%20(MLPs)/mlps_simulation/CHGNet/md/md_log.png",
+    "IMPDGroup/Masgent \u00b7 example output"
+  ],
+  "liu-4": [
+    "Crystal viewer",
+    "https://doi.org/10.1039/D6DD00043F",
+    "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
+  ],
+  "liu-5": [
+    "Vacancies, substitutions and interstitials",
+    "https://doi.org/10.1039/D6DD00043F",
+    "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
+  ],
+  "liu-6": [
+    "Supercell and disordered alloy (SQS)",
+    "https://doi.org/10.1039/D6DD00043F",
+    "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
+  ],
+  "liu-7": [
+    "Slabs and interfaces",
+    "https://doi.org/10.1039/D6DD00043F",
+    "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
+  ],
+  "liu-8": [
+    "VASP workflow directory layouts",
+    "https://doi.org/10.1039/D6DD00043F",
+    "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
+  ],
+  "liu-9": [
+    "ML potential workflow",
+    "https://doi.org/10.1039/D6DD00043F",
+    "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
+  ],
+  "liu-10": [
+    "Machine learning workflows",
+    "https://doi.org/10.1039/D6DD00043F",
+    "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
+  ],
+  "liu-11": [
+    "ML potential benchmarks",
+    "https://doi.org/10.1039/D6DD00043F",
+    "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
+  ],
+  "liu-12": [
+    "DFT case studies \u00b7 convergence, EOS, diffusion and migration",
+    "https://doi.org/10.1039/D6DD00043F",
+    "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
+  ],
+  "liu-13": [
+    "Al\u2013Co\u2013Cr\u2013Fe\u2013Ni case study",
+    "https://doi.org/10.1039/D6DD00043F",
+    "Liu, Yang & Zhong \u00b7 Digital Discovery (2026) \u00b7 CC BY 4.0 \u00b7 figure excerpt"
+  ]
+};
+const toolFigures = {
+  "convert_structure_format": [
+    "liu-4"
+  ],
+  "convert_poscar_coordinates": [
+    "liu-4"
+  ],
+  "generate_supercell_from_poscar": [
+    "liu-6"
+  ],
+  "generate_vasp_poscar_with_vacancy_defects": [
+    "liu-5"
+  ],
+  "generate_vasp_poscar_with_substitution_defects": [
+    "liu-5"
+  ],
+  "generate_vasp_poscar_with_interstitial_defects": [
+    "liu-5"
+  ],
+  "generate_surface_slab_from_poscar": [
+    "liu-7"
+  ],
+  "customize_vasp_kpoints_with_accuracy": [
+    "kpoint_tests"
+  ],
+  "generate_interface_from_poscars": [
+    "liu-7"
+  ],
+  "generate_vasp_poscar": [
+    "liu-4"
+  ],
+  "generate_vasp_inputs_from_poscar:incar": [
+    "liu-8"
+  ],
+  "generate_vasp_inputs_from_poscar": [
+    "liu-8"
+  ],
+  "generate_vasp_workflow_of_convergence_tests": [
+    "encut_tests",
+    "kpoint_tests",
+    "liu-12"
+  ],
+  "generate_vasp_workflow_of_eos": [
+    "eos_curve",
+    "liu-12"
+  ],
+  "generate_vasp_workflow_of_elastic_constants": [
+    "elastic"
+  ],
+  "generate_vasp_workflow_of_aimd": [
+    "aimd_arrhenius_plot",
+    "liu-12"
+  ],
+  "generate_vasp_workflow_of_neb": [
+    "neb_energy_profile",
+    "liu-12"
+  ],
+  "generate_vasp_workflow_of_dos_band": [],
+  "analyze_vasp_workflow_of_convergence_tests": [
+    "encut_tests",
+    "kpoint_tests",
+    "liu-12"
+  ],
+  "analyze_vasp_workflow_of_eos": [
+    "eos_curve",
+    "liu-12"
+  ],
+  "analyze_vasp_workflow_of_elastic_constants": [
+    "elastic"
+  ],
+  "analyze_vasp_workflow_of_aimd": [
+    "aimd_arrhenius_plot",
+    "liu-12"
+  ],
+  "analyze_vasp_workflow_of_neb": [
+    "neb_energy_profile",
+    "liu-12"
+  ],
+  "analyze_vasp_workflow_of_dos_band": [],
+  "analyze_features_for_machine_learning": [
+    "correlation_matrix",
+    "liu-13"
+  ],
+  "reduce_dimensions_for_machine_learning": [
+    "liu-10"
+  ],
+  "generate_vasp_inputs_hpc_slurm_script": [
+    "liu-8"
+  ],
+  "generate_sqs_from_poscar": [
+    "liu-6"
+  ],
+  "augment_data_for_machine_learning": [
+    "liu-10"
+  ],
+  "design_model_for_machine_learning": [
+    "study_history",
+    "study_importance",
+    "liu-13"
+  ],
+  "train_model_for_machine_learning": [
+    "loss",
+    "pred_vs_true_fcc_hf",
+    "liu-13"
+  ],
+  "retrain_model_for_machine_learning": [
+    "loss",
+    "pred_vs_true_fcc_hf",
+    "liu-13"
+  ],
+  "model_prediction_for_AlMgSiSc": [
+    "liu-10"
+  ],
+  "model_prediction_for_AlCoCrFeNi": [
+    "liu-10"
+  ],
+  "run_simulation_using_mlps": [
+    "liu-11",
+    "md_log",
+    "liu-9"
+  ]
+};
+
+function ReferenceFigures({ tool }) {
+  const keys = toolFigures[tool.id] || [];
+  const [selected, select] = useState(0);
+  if (!keys.length) return null;
+  const id = keys[selected] || keys[0];
+  const [title, source, credit] = figureIndex[id];
+  const image = './assets/' + id + '.png';
+  return <details className="card inset" open={Boolean(tool.unavailable || tool.local_unavailable)}>
+    <summary><strong>{keys.length === 1 ? 'Example' : 'Examples'}</strong></summary>
+    {keys.length > 1 && <div className="presets">{keys.map((key, i) =>
+      <button type="button" className="preset" key={key} aria-pressed={key === id}
+        onClick={() => select(i)}>{figureIndex[key][0]}</button>)}</div>}
+    <figure>
+      <a href={image} target="_blank" rel="noreferrer">
+        <img key={id} width="100%" loading="lazy" src={image} alt={title} />
+      </a>
+      <figcaption><strong>{title}</strong><br /><small className="muted">Example · 
+        <span>{credit.startsWith("Liu") ? "Liu et al. · CC BY 4.0" : "Reference plot"}</span>
+        {' · '}<a href={image} download>Download PNG</a></small>
+      </figcaption>
+    </figure>
+  </details>;
+}

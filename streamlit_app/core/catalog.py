@@ -129,7 +129,7 @@ def _floats(*keys: str) -> Callable[[dict], dict]:
 
 def _folder_has(kind: str, patterns: list[str]) -> Callable[[dict], list[str]]:
     key = {"convergence": "convergence_tests_dir", "eos": "eos_dir", "elastic": "elastic_constants_dir",
-           "aimd": "aimd_dir", "neb": "neb_dir"}[kind]
+           "aimd": "aimd_dir", "neb": "neb_dir", "dos_band": "dos_band_dir"}[kind]
 
     def v(p: dict) -> list[str]:
         d = p.get(key)
@@ -142,6 +142,28 @@ def _folder_has(kind: str, patterns: list[str]) -> Callable[[dict], list[str]]:
             return [f"{key}: no expected VASP outputs found (looked for {', '.join(patterns)})."]
         return []
     return v
+
+
+def _dos_band_results(p: dict) -> list[str]:
+    errors = _folder_has("dos_band", ["**/04_band/vasprun.xml"])(p)
+    if errors and p.get("dos_band_dir") and Path(str(p["dos_band_dir"])).is_dir():
+        root = Path(str(p["dos_band_dir"]))
+        if any(root.glob("**/workflow_settings.json")) and not any(root.glob("**/04_band/vasprun.xml")):
+            return ["dos_band_dir: this is a generated workflow that has not been run yet (no VASP results such as "
+                    "04_band/vasprun.xml). Run it first: open the generate run in the Results library and click "
+                    "“Run on local VASP”, or run RUN_ME.sh on your cluster and upload the finished folder here."]
+    return errors
+
+
+def _dos_band_generated(p: dict) -> list[str]:
+    d = p.get("dos_band_dir")
+    if not d:
+        return ["dos_band_dir: choose the output of “DOS & band structure: generate”."]
+    root = Path(str(d))
+    if not root.is_dir() or not any(root.glob("**/workflow_settings.json")):
+        return ["dos_band_dir: no generated DOS & band workflow found (workflow_settings.json). "
+                "Use the ZIP of a “DOS & band structure: generate” run."]
+    return []
 
 
 def _defect_amount(p: dict) -> list[str]:
@@ -439,6 +461,65 @@ CATALOG: list[UiTool] = [
                                                     "final_poscar_path": "example:NEB final image (La-Ni-O)", "num_images": 5}},
         keywords=["neb", "barrier", "migration", "transition state", "nudged elastic band"],
     ),
+    UiTool(
+        id="generate_vasp_workflow_of_dos_band", func="generate_vasp_workflow_of_dos_band", title="DOS & band structure: generate",
+        page="workflows", section="DOS & band", cli="1.3.6", runtime="seconds",
+        summary="Q_Infinite DOS_Band workflow: magnetic screening, staged relaxation, SCF, DOS, band structure and BoltzTraP2 transport in one job.",
+        help=("**Methodology:** the [Q_Infinite DOS_Band](https://github.com/Songgy25/Q_Infinite/tree/main/DOS_Band) workflow, "
+              "run by one `RUN_ME.sh`:\n\n"
+              "1. **Magnetic screening** (structures with V, Cr, Mn, Fe, Co, Ni, Ce, Pr, Nd, Sm, Eu or Gd): FM, alternating AFM and "
+              "layered AFM along a, b, c on the fixed structure; the lowest energy wins (`magnetic_selection.json`). "
+              "Otherwise a single-point **electronic probe**.\n"
+              "2. **Metal or not:** probe gap < 0.05 eV → metal; sets the relaxation smearing (`electronic_classification.json`).\n"
+              "3. **Relaxation:** *bulk_robust* = pre-SCF → ISIF=7 volume → ISIF=2 ions (EDIFFG −0.05) → ISIF=3 full cell; *direct* = one ISIF=3.\n"
+              "4. **02_scf** ISMEAR=−5, writes CHGCAR · **03_dos** ICHARG=11, ISMEAR=−5, LORBIT=11, NEDOS 5000 "
+              "(with transport: kppa 12000 and 1.5 × the SCF bands) · **04_band** ICHARG=11 on the SeeK-path (HPKOT) path of the relaxed cell, ISMEAR=0.\n"
+              "5. **Figure:** band structure + total and element DOS on one energy zero (VBM, or E_F for metals), −4…4 eV → `band_dos_elements.png`, `band_gap.json`.\n"
+              "6. **05_btp2:** BoltzTraP2 conductivity and Seebeck coefficient, 10–1200 K, −10¹⁹ / 0 / +10¹⁹ cm⁻³, "
+              "relaxation time of Wang et al., PRB 107, 035118 (2023).\n\n"
+              "**Method:** *auto* = PBE+U (Materials Project U) for oxides/fluorides of V, Cr, Mn, Fe, Co, Ni, Mo, W; otherwise PBE. "
+              "ENCUT 520 eV, MP-compatible POTCARs. Every other setting is in `workflow_settings.json` in the folder.\n\n"
+              "**Cluster needs:** Python with pymatgen, `seekpath`, and `BoltzTraP2` when transport is on."),
+        fields={"poscar_path": FieldUI(kind=S, label="Structure"),
+                "method": FieldUI(kind="segmented", label="Method", options=["auto", "pbe", "pbeu", "hse06"],
+                                  option_labels={"auto": "Auto", "pbe": "PBE", "pbeu": "PBE+U", "hse06": "HSE06"}, default="auto"),
+                "relaxation_mode": FieldUI(kind="segmented", label="Relaxation", options=["bulk_robust", "direct"],
+                                           option_labels={"bulk_robust": "Staged: ISIF 7 → 2 → 3", "direct": "Direct: ISIF 3"},
+                                           default="bulk_robust"),
+                "magnetic_screening": FieldUI(kind="toggle", label="Magnetic screening (FM / AFM candidates)", default=True),
+                "transport": FieldUI(kind="toggle", label="BoltzTraP2 transport (conductivity, Seebeck)", default=True),
+                "kppa_relax": FieldUI(kind="int", label="Relaxation k-points per atom", min=10, max=200000, default=1000),
+                "kppa_scf": FieldUI(kind="int", label="SCF k-points per atom", min=10, max=200000, default=5000),
+                "kppa_dos": FieldUI(kind="int", label="DOS k-points per atom (transport off)", min=10, max=200000, default=8000),
+                "btp2_kppa": FieldUI(kind="int", label="DOS + transport k-points per atom", min=10, max=200000, default=12000),
+                "band_points": FieldUI(kind="int", label="Points per band-path segment", min=2, max=200, default=15),
+                "nedos": FieldUI(kind="int", label="DOS grid points (NEDOS)", min=301, max=20001, default=5000)},
+        presets={"Diamond Si": {"poscar_path": "example:Diamond Si"},
+                 "Zinc-blende GaAs": {"poscar_path": "example:Zinc-blende GaAs"},
+                 "NiO (magnetic, PBE+U)": {"poscar_path": "example:Rock-salt NiO"},
+                 "fcc Al (metal)": EX_AL},
+        order=["poscar_path", "method", "relaxation_mode", "magnetic_screening", "transport",
+               "kppa_relax", "kppa_scf", "kppa_dos", "btp2_kppa", "band_points", "nedos"],
+        keywords=["dos", "density of states", "band", "band structure", "band gap", "electronic structure", "kpath", "pdos",
+                  "boltztrap", "transport", "seebeck", "conductivity", "magnetic", "q_infinite"],
+    ),
+    UiTool(
+        id="run_vasp_workflow_of_dos_band", func="run_vasp_workflow_of_dos_band", title="DOS & band structure: run on local VASP",
+        page="workflows", section="DOS & band", cli="1.3.6", runtime="long",
+        summary="Run a generated DOS & band workflow on this machine's VASP engine (Docker), then analyze it automatically.",
+        help=("Runs `RUN_ME.sh` of a **DOS & band structure: generate** run with the local VASP engine (Docker image "
+              "`masgent-vasp-py`, VASP 6 with pymatgen, SeeK-path and BoltzTraP2), streaming progress to the Log tab. When it "
+              "finishes, the run shows `band_dos_elements.png`, the band gap, the BoltzTraP2 transport figures and the "
+              "**Analysis** tab, exactly as **DOS & band structure: analyze** would.\n\n"
+              "Quicker: open the generate run in the Results library and click **Run on local VASP**.\n\n"
+              "**Time:** minutes for the VASP stages of a small cell; BoltzTraP2 transport adds roughly 20–30 minutes. "
+              "Cancelling the run stops the VASP container."),
+        fields={"dos_band_dir": FieldUI(kind="folder", label="Generated DOS & band workflow (ZIP of the generate run)",
+                                        folder_kind="dos_band"),
+                "mpi_ranks": FieldUI(kind="int", label="MPI ranks", min=1, max=64, default=8)},
+        validators=[_dos_band_generated],
+        keywords=["dos", "band", "run", "vasp", "docker", "local", "execute", "calculate"],
+    ),
     # ============================================================ DFT WORKFLOWS: analyze
     UiTool(
         id="analyze_vasp_workflow_of_convergence_tests", func="analyze_vasp_workflow_of_convergence_tests", title="Convergence tests: analyze",
@@ -490,6 +571,22 @@ CATALOG: list[UiTool] = [
         presets={"Masgent example": {"neb_dir": "example_folder:neb"}},
         validators=[_folder_has("neb", ["0*/OUTCAR", "[0-9][0-9]/OUTCAR"])],
         keywords=["neb", "analysis", "barrier"],
+    ),
+    UiTool(
+        id="analyze_vasp_workflow_of_dos_band", func="analyze_vasp_workflow_of_dos_band", title="DOS & band structure: analyze",
+        page="workflows", section="DOS & band", cli="1.4.6", runtime="seconds", needs=["VASP_OUTPUTS"],
+        summary="band_dos_elements.png, band gap and BoltzTraP2 transport from a finished DOS & band workflow.",
+        help=("Upload the finished `dos_band_calculations` folder as a ZIP (`02_scf`, `03_dos` and `04_band` with their outputs, "
+              "plus `band_kpath.json`, `workflow_settings.json` and `05_btp2` if present).\n\n"
+              "**Figure** (`band_dos_elements.png`): band structure (spin up red, spin down blue) next to the total DOS (black) and "
+              "the DOS of each element, spin down drawn negative. Both panels share one energy zero: the VBM when the 02_scf "
+              "occupations show a gap, otherwise the 02_scf Fermi level (`energy_reference.json`). The DOS axis ends at the 99.5 % "
+              "quantile of the DOS in the window × 1.1.\n\n"
+              "**Band gap** (`band_gap.json`): gap along the band path, direct or indirect, and the transition.\n\n"
+              "**Transport** (`05_btp2/by_doping/<doping>/`): conductivity and Seebeck coefficient (BTE and Wang et al.) vs temperature."),
+        fields={"dos_band_dir": FieldUI(kind="folder", label="DOS & band results folder", folder_kind="dos_band")},
+        validators=[_dos_band_results],
+        keywords=["dos", "band", "band gap", "analysis", "electronic structure", "pdos", "boltztrap", "seebeck", "conductivity"],
     ),
     # ============================================================ MLP
     UiTool(

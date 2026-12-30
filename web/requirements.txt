@@ -14,3 +14,5 @@ python-dotenv
 requests>=2.32,<3
 seaborn
 scikit-learn
+pydantic-ai>=1.50,<2
+optuna>=4,<5

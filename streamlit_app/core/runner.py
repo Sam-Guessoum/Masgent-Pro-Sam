@@ -205,9 +205,12 @@ class RunManager:
         env: dict[str, str | None] = {}
         if (mp := get_secret("MP_API_KEY")):
             env["MP_API_KEY"] = mp
-        if settings.psp_dir and Path(settings.psp_dir).is_dir():
-            env["PMG_VASP_PSP_DIR"] = settings.psp_dir
-        env["CUDA_VISIBLE_DEVICES"] = "" if device == "cpu" else None
+        # Same precedence as the web server's availability check: saved setting, then the host environment.
+        psp_dir = settings.psp_dir or os.environ.get("PMG_VASP_PSP_DIR", "")
+        if psp_dir and Path(psp_dir).is_dir():
+            env["PMG_VASP_PSP_DIR"] = psp_dir
+        if device == "cpu":
+            env["CUDA_VISIBLE_DEVICES"] = ""
 
         atomic_write_json(rec.path / "inputs.json", scrub_params({"tool": tool_id, "func": td.func, "params": rel_params,
                                                                   "device": device, "seed": seed}))

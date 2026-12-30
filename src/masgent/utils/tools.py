@@ -2145,6 +2145,496 @@ def analyze_vasp_workflow_of_neb(
             'message': f'Error analyzing VASP NEB workflow: {str(e)}'
         }
 
+# --------------------------------------------------------------------------- DOS + band structure workflow
+# Methodology of the Q_Infinite DOS_Band workflow (S. Yang): magnetic screening or electronic probe, staged
+# relaxation, SCF, DOS, SeeK-path band structure and BoltzTraP2 transport. The steps that run between the VASP
+# stages live in masgent/utils/dos_band_pipeline.py, which is copied into the workflow folder.
+_DOS_BAND_DIR = 'dos_band_calculations'
+
+
+def _write_dos_band_potcar(root, labels):
+    '''Write root/POTCAR from the configured PBE library; return (written, reason it was not).'''
+    from pymatgen.io.vasp import Potcar
+    from masgent.utils import dos_band_pipeline as dbp
+
+    if not os.environ.get('PMG_VASP_PSP_DIR'):
+        return False, 'no POTCAR library is configured'
+    errors = []
+    for functional in ('PBE_54', 'PBE'):
+        try:
+            dbp.write_text(Path(root) / 'POTCAR', str(Potcar(labels, functional=functional)))
+            return True, ''
+        except Exception as error:
+            errors.append(f'{functional}: {error}')
+    detail = '; '.join(errors)
+    if 'Invalid argument' in detail or 'cloud' in detail.lower() or 'Permission' in detail:
+        return False, ('a POTCAR file of ' + ', '.join(labels) + ' could not be read; if the library is in Dropbox or '
+                       'OneDrive, start the sync app and make the folder available offline')
+    return False, f'{", ".join(labels)} not found in the POTCAR library ({detail})'
+
+
+def _dos_band_readme(report, settings, potcar_written):
+    btp2 = settings['btp2']
+    mode = settings['relaxation_mode']
+    relax = ('00_pre_scf (single point) -> 00_volume (ISIF=7) -> 00_ions (ISIF=2, EDIFFG -0.05) -> 01_relax (ISIF=3)'
+             if mode == 'bulk_robust' else '01_relax (ISIF=3)')
+    lines = [
+        'Masgent DOS & band structure workflow',
+        '=====================================',
+        'Methodology of the Q_Infinite DOS_Band workflow (https://github.com/Songgy25/Q_Infinite/tree/main/DOS_Band).',
+        '',
+        f'Elements: {" ".join(f"{e}{n}" for e, n in zip(report["elements"], report["counts"]))} ({report["natoms"]} atoms)',
+        f'Method: {report["method"]}  (U values: {report["u_values"] or "none"})',
+        f'Magnetic: {report["magnetic"]}' + (f' (screening {"on" if settings["magnetic_screening"]["enabled"] else "off"})' if report['magnetic'] else ''),
+        f'POTCAR (MP-compatible datasets): {" ".join(report["potcar"])}',
+        '',
+        'Stages (RUN_ME.sh runs them in order in one job; finished stages are not rerun when resubmitted):',
+        ('  00_mag_screen/<candidate>  FM / AFM starting states on the fixed input structure; lowest energy wins (magnetic_selection.json)'
+         if report['magnetic'] else
+         '  00_electronic_probe        single point on the input structure'),
+        f'  metal or not               probe gap < {settings["electronic_classification"]["gap_threshold_eV"]} eV -> metal; sets the 01_relax smearing (electronic_classification.json)',
+        f'  relaxation ({mode}):  {relax}',
+        f'  02_scf                     ISMEAR=-5, writes CHGCAR, kppa {settings["kppa_scf"]}',
+        (f'  03_dos                     non-self-consistent (ICHARG=11), ISMEAR=-5, LORBIT=11, NEDOS {settings["nedos"]}, kppa {btp2["kppa"]}, '
+         f'NBANDS = {btp2["nbands_multiplier"]} x SCF bands (also the BoltzTraP2 input)'
+         if btp2['enabled'] else
+         f'  03_dos                     non-self-consistent (ICHARG=11), ISMEAR=-5, LORBIT=11, NEDOS {settings["nedos"]}, kppa {settings["kppa_dos"]}'),
+        f'  04_band                    non-self-consistent on the SeeK-path (HPKOT) line path of the relaxed cell, {settings["band_points"]} points per segment, ISMEAR=0',
+        '  plot                       band_dos_elements.png, band_gap.json, energy_reference.json, band_kpath.json',
+    ]
+    if btp2['enabled']:
+        r = btp2['temperature_range_K']
+        lines.append(f'  05_btp2                    BoltzTraP2 interpolate + dope, {r["start"]}-{r["stop"]} K, dopings {btp2["doping_cm-3"]} cm^-3, '
+                     f'relaxation time {btp2["relaxation_time_model"]} (x = {btp2["wang_x"]}) -> 05_btp2/by_doping/')
+    lines += [
+        '',
+        'Before running:',
+        '  - Python 3 with pymatgen in the job environment; `pip install seekpath` for the SeeK-path band path'
+        + (', `pip install BoltzTraP2` for transport (or set btp2.enabled to false in workflow_settings.json).' if btp2['enabled'] else '.'),
+        '  - POTCAR: ' + ('written.' if potcar_written else
+                          'not written (no VASP pseudopotential library is configured here). Concatenate the datasets listed in '
+                          'POTCAR.spec, in that order, into POTCAR in this folder.'),
+        '  - Set VASP_COMMAND if VASP is not started with "srun --mpi=pmi2 vasp_std", then `sbatch RUN_ME.sh`.',
+        '  - All settings are in workflow_settings.json; `python3 masgent_dos_band.py inputs` rewrites the INCARs after editing it.',
+        '',
+        'Recovery: if 02_scf does not converge, rerun with STATIC_MODE=stabilize, then STATIC_MODE=finalize. A Bravais-lattice',
+        'error is retried automatically with ISYM=0, ISYM=-1, then an explicit k-point list.',
+        '',
+        'After the job: zip this folder and run "DOS & band structure: analyze" in Masgent (or look at band_dos_elements.png here).',
+        '',
+        'References: SeeK-path, Hinuma et al., Comput. Mater. Sci. 128, 140 (2017); BoltzTraP2, Madsen et al., Comput. Phys.',
+        'Commun. 231, 140 (2018); relaxation time, Wang et al., Phys. Rev. B 107, 035118 (2023), Eq. (13).',
+    ]
+    return '\n'.join(lines) + '\n'
+
+
+@with_metadata(schemas.ToolMetadata(
+    name='Generate VASP workflow of density of states (DOS) and band structure calculations',
+    description='Generate the DOS & band structure VASP workflow of Q_Infinite DOS_Band: magnetic screening (FM/AFM) or electronic probe, staged relaxation (ISIF=7 -> ISIF=2 -> ISIF=3), SCF, dense non-self-consistent DOS, SeeK-path band structure and BoltzTraP2 transport (conductivity, Seebeck), with one job script, based on given POSCAR',
+    requires=[],
+    optional=['poscar_path', 'method', 'relaxation_mode', 'magnetic_screening', 'transport',
+              'kppa_relax', 'kppa_scf', 'kppa_dos', 'btp2_kppa', 'band_points', 'nedos'],
+    defaults={
+        'poscar_path': f'{os.environ.get("MASGENT_SESSION_RUNS_DIR")}/POSCAR',
+        'method': 'auto',
+        'relaxation_mode': 'bulk_robust',
+        'magnetic_screening': True,
+        'transport': True,
+        'kppa_relax': 1000,
+        'kppa_scf': 5000,
+        'kppa_dos': 8000,
+        'btp2_kppa': 12000,
+        'band_points': 15,
+        'nedos': 5000,
+        },
+    prereqs=[],
+))
+def generate_vasp_workflow_of_dos_band(
+    poscar_path: str = f'{os.environ.get("MASGENT_SESSION_RUNS_DIR")}/POSCAR',
+    method: Literal['auto', 'pbe', 'pbeu', 'hse06'] = 'auto',
+    relaxation_mode: Literal['bulk_robust', 'direct'] = 'bulk_robust',
+    magnetic_screening: bool = True,
+    transport: bool = True,
+    kppa_relax: int = 1000,
+    kppa_scf: int = 5000,
+    kppa_dos: int = 8000,
+    btp2_kppa: int = 12000,
+    band_points: int = 15,
+    nedos: int = 5000,
+) -> dict:
+    '''
+    Generate VASP input files and a job script for the density of states (DOS) and band structure workflow based on given POSCAR
+    '''
+    try:
+        schemas.GenerateVaspWorkflowOfDosBand(
+            poscar_path=poscar_path, method=method, relaxation_mode=relaxation_mode,
+            magnetic_screening=magnetic_screening, transport=transport, kppa_relax=kppa_relax, kppa_scf=kppa_scf,
+            kppa_dos=kppa_dos, btp2_kppa=btp2_kppa, band_points=band_points, nedos=nedos,
+        )
+    except Exception as e:
+        return {
+            'status': 'error',
+            'message': f'Invalid input parameters: {str(e)}'
+        }
+
+    try:
+        import shutil
+        from pymatgen.io.vasp import Potcar
+        from masgent.utils import dos_band_pipeline as dbp
+
+        runs_dir = os.environ.get('MASGENT_SESSION_RUNS_DIR')
+        root = Path(runs_dir) / _DOS_BAND_DIR
+        if root.exists():
+            shutil.rmtree(root)  # inputs of an earlier generation would mix with the new stages
+        root.mkdir(parents=True)
+
+        structure = Structure.from_file(poscar_path)
+        poscar = Poscar(structure)
+        if len(poscar.site_symbols) != len(set(poscar.site_symbols)):
+            poscar = Poscar(structure.get_sorted_structure())  # one block per element for the POTCAR
+        dbp.write_text(root / 'POSCAR', poscar.get_str())
+
+        settings = dbp.default_settings()
+        settings.update({'method': method, 'relaxation_mode': relaxation_mode, 'kppa_relax': kppa_relax,
+                         'kppa_scf': kppa_scf, 'kppa_dos': kppa_dos, 'band_points': band_points, 'nedos': nedos})
+        settings['magnetic_screening']['enabled'] = bool(magnetic_screening)
+        settings['btp2']['enabled'] = bool(transport)
+        settings['btp2']['kppa'] = btp2_kppa
+        dbp.write_json(root / 'workflow_settings.json', settings)
+        report = dbp.write_inputs(root, settings)
+        if relaxation_mode == 'bulk_robust':
+            shutil.copy2(root / 'POSCAR', root / 'POSCAR.bulk_seed')
+
+        potcar_written, potcar_error = _write_dos_band_potcar(root, report['potcar'])
+        if not potcar_written:
+            dbp.write_text(root / 'POTCAR.spec',
+                           f'# No POTCAR was written: {potcar_error}\n'
+                           '# Concatenate these PBE PAW datasets, in this order, into POTCAR:\n'
+                           + ' '.join(report['potcar']) + '\n')
+
+        dbp.write_text(root / 'masgent_dos_band.py', Path(dbp.__file__).read_text(encoding='utf-8'))
+        dbp.write_text(root / 'RUN_ME.sh', dbp.run_script(settings))
+        dbp.write_text(root / 'README_dos_band.txt', _dos_band_readme(report, settings, potcar_written))
+
+        files = sorted(p.relative_to(runs_dir).as_posix() for p in root.rglob('*') if p.is_file())
+        stages = (['00_mag_screen' if report['magnetic'] and magnetic_screening else '00_electronic_probe']
+                  + (['00_pre_scf', '00_volume', '00_ions'] if relaxation_mode == 'bulk_robust' else [])
+                  + ['01_relax', '02_scf', '03_dos', '04_band'] + (['05_btp2'] if transport else []))
+        formula = structure.composition.reduced_formula
+        return {
+            'status': 'success',
+            'message': (f'Generated the DOS & band structure workflow for {formula} in {root} '
+                        f'(method {report["method"]}, {"magnetic" if report["magnetic"] else "nonmagnetic"}). '
+                        f'Stages: {" -> ".join(stages)}. '
+                        + ('POTCAR written. ' if potcar_written else
+                           f'No POTCAR written ({potcar_error}): build POTCAR from {" ".join(report["potcar"])} (see POTCAR.spec). ')
+                        + 'Submit RUN_ME.sh on the cluster.'),
+            'dos_band_files': files,
+            'atoms': report['natoms'],
+        }
+
+    except Exception as e:
+        return {
+            'status': 'error',
+            'message': f'VASP DOS/band workflow generation failed: {str(e)}'
+        }
+
+
+VASP_DOCKER_IMAGE = os.environ.get('MASGENT_VASP_IMAGE', 'masgent-vasp-py:6.2.1')
+
+# Removes the VASP container when the run's worker process disappears (the run was cancelled or killed).
+_CONTAINER_WATCHDOG = r'''
+import os, subprocess, sys, time
+pid, name = int(sys.argv[1]), sys.argv[2]
+def alive(p):
+    if os.name == "nt":
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {p}", "/NH"], capture_output=True, text=True,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        return str(p) in out
+    try:
+        os.kill(p, 0)
+        return True
+    except OSError:
+        return False
+while True:
+    time.sleep(2)
+    running = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", name], capture_output=True, text=True,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip() == "true"
+    if not running:
+        break
+    if not alive(pid):
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        break
+'''
+
+
+def _start_container_watchdog(name):
+    import subprocess, sys, tempfile
+    script = Path(tempfile.gettempdir()) / 'masgent_vasp_watchdog.py'
+    script.write_text(_CONTAINER_WATCHDOG, encoding='utf-8')
+    args = [sys.executable, str(script), str(os.getpid()), name]
+    try:
+        if os.name == 'nt':
+            # Launched through `start` so the watchdog is not a child of this process (a cancel kills the process tree).
+            subprocess.Popen(['cmd', '/c', 'start', '', '/b'] + args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        else:
+            subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+    except OSError:
+        pass
+
+
+def local_vasp_engine():
+    '''(available, reason): whether Docker and the local VASP image are present on this machine.'''
+    import subprocess
+    if not shutil.which('docker'):
+        return False, 'Docker is not installed on this machine.'
+    try:
+        probe = subprocess.run(['docker', 'image', 'inspect', VASP_DOCKER_IMAGE], capture_output=True, text=True, timeout=30,
+                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except (OSError, subprocess.TimeoutExpired):
+        return False, 'Docker is not responding; start Docker Desktop.'
+    if probe.returncode != 0:
+        if 'daemon' in (probe.stderr or '').lower() or 'pipe' in (probe.stderr or '').lower():
+            return False, 'Docker is not running; start Docker Desktop.'
+        return False, f'The local VASP image {VASP_DOCKER_IMAGE} is not built on this machine.'
+    return True, ''
+
+
+@with_metadata(schemas.ToolMetadata(
+    name='Run VASP workflow of density of states (DOS) and band structure calculations',
+    description='Run a generated DOS & band structure workflow (RUN_ME.sh) on the local VASP engine (Docker) and analyze it: band structure + DOS figure, band gap, BoltzTraP2 transport and the written graph analysis',
+    requires=['dos_band_dir'],
+    optional=['mpi_ranks'],
+    defaults={'mpi_ranks': 8},
+    prereqs=[],
+))
+def run_vasp_workflow_of_dos_band(
+    dos_band_dir: str,
+    mpi_ranks: int = 8,
+) -> dict:
+    '''
+    Run VASP workflow of density of states (DOS) and band structure calculations
+    '''
+    try:
+        schemas.RunVaspWorkflowOfDosBand(dos_band_dir=dos_band_dir, mpi_ranks=mpi_ranks)
+    except Exception as e:
+        return {
+            'status': 'error',
+            'message': f'Invalid input parameters: {str(e)}'
+        }
+
+    try:
+        import json, subprocess, uuid
+        from masgent.utils import dos_band_pipeline as dbp
+
+        base = Path(dos_band_dir)
+        scripts = sorted(base.rglob('workflow_settings.json'), key=lambda p: len(p.parts))
+        source = next((p.parent for p in scripts if (p.parent / 'POSCAR').is_file()), None)
+        if source is None:
+            return {'status': 'error',
+                    'message': 'No generated DOS & band workflow found (workflow_settings.json and POSCAR). '
+                               'Choose the output of "DOS & band structure: generate".'}
+        if (source / '04_band' / 'vasprun.xml').is_file() and (source / '02_scf' / 'EIGENVAL').is_file():
+            return {'status': 'error',
+                    'message': 'This workflow has already been run. Use "DOS & band structure: analyze" on it.'}
+
+        available, reason = local_vasp_engine()
+        if not available:
+            return {'status': 'error',
+                    'message': f'{reason} Run RUN_ME.sh on your cluster instead, then upload the finished folder to '
+                               '"DOS & band structure: analyze".'}
+
+        out_dir = Path(os.environ.get('MASGENT_SESSION_RUNS_DIR') or source.parent)
+        work = out_dir / _DOS_BAND_DIR
+        if work.resolve() != source.resolve():
+            if work.exists():
+                shutil.rmtree(work)
+            shutil.copytree(source, work)
+        settings = dbp.load_settings(work)
+        (work / '05_btp2').mkdir(exist_ok=True)  # empty in a generated folder, so not kept when the folder is staged
+        # The helper and job script come from this Masgent version (an uploaded folder may lack them).
+        dbp.write_text(work / 'masgent_dos_band.py', Path(dbp.__file__).read_text(encoding='utf-8'))
+        dbp.write_text(work / 'RUN_ME.sh', dbp.run_script(settings))
+        if not (work / 'POTCAR').is_file():
+            report = json.loads((work / 'workflow_report.json').read_text()) if (work / 'workflow_report.json').is_file() else {}
+            labels = report.get('potcar') or dbp.potcar_labels(Poscar.from_file(work / 'POSCAR').site_symbols)
+            written, why = _write_dos_band_potcar(work, labels)
+            if not written:
+                return {'status': 'error', 'message': f'Cannot run VASP without a POTCAR: {why}.'}
+
+        name = f'masgent-vasp-{uuid.uuid4().hex[:10]}'
+        command = ['docker', 'run', '--rm', '--name', name, '-v', f'{work.resolve()}:/work', '-w', '/work',
+                   '-e', f'VASP_COMMAND=mpirun -np {mpi_ranks} vasp_std', '-e', f'SLURM_NTASKS={mpi_ranks}',
+                   VASP_DOCKER_IMAGE, 'bash', '-c', 'bash RUN_ME.sh 2>&1 | tee pipeline.log; exit ${PIPESTATUS[0]}']
+        print(f'Running the DOS & band workflow on local VASP ({VASP_DOCKER_IMAGE}, {mpi_ranks} MPI ranks, container {name}).',
+              flush=True)
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8',
+                                   errors='replace', creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        _start_container_watchdog(name)
+        tail = []
+        for line in process.stdout:
+            print(line.rstrip(), flush=True)
+            tail = (tail + [line.rstrip()])[-15:]
+        status = process.wait()
+
+        # Wavefunctions and charge densities are large and not needed for the analysis (02_scf/CHGCAR is kept for reruns).
+        for pattern in ('WAVECAR', 'CHG', 'CHGCAR', 'PROCAR', 'vaspwave.h5'):
+            for path in work.rglob(pattern):
+                if path.is_file() and not (pattern == 'CHGCAR' and path.parent.name == '02_scf'):
+                    path.unlink()
+
+        if status != 0 or not (work / '04_band' / 'vasprun.xml').is_file():
+            return {'status': 'error',
+                    'message': f'The VASP workflow stopped (exit {status}). Last lines of pipeline.log: ' + ' | '.join(tail[-6:])}
+
+        result = analyze_vasp_workflow_of_dos_band(str(work))
+        if result.get('status') == 'success':
+            # The analysis copied every figure to the top of the run; drop the duplicates inside the calculation folder.
+            for figure in work.rglob('*.png'):
+                figure.unlink()
+            result['message'] = 'Ran the DOS & band workflow on local VASP. ' + result['message']
+        return result
+
+    except Exception as e:
+        return {
+            'status': 'error',
+            'message': f'Error running the VASP DOS/band workflow: {str(e)}'
+        }
+
+
+def _dos_band_transport_summary(by_doping):
+    '''Conductivity and Seebeck coefficient at the temperature closest to 300 K for every doping folder.'''
+    import csv
+    summary = {}
+    for table in sorted(Path(by_doping).glob('*/transport_with_tau.csv')):
+        with open(table, newline='') as f:
+            rows = list(csv.DictReader(f))
+        if not rows:
+            continue
+        row = min(rows, key=lambda r: abs(float(r['temperature_K']) - 300))
+        summary[table.parent.name] = {
+            'T_K': float(row['temperature_K']),
+            'sigma_S_cm': float(row['sigma_avg_S_cm']),
+            'seebeck_bte_uV_K': float(row.get('seebeck_bte_avg_uV_K') or 'nan'),
+            'seebeck_wang_uV_K': float(row.get('seebeck_yi_wang_uV_K') or 'nan'),
+        }
+    return summary
+
+
+@with_metadata(schemas.ToolMetadata(
+    name='Analyze VASP workflow of density of states (DOS) and band structure calculations',
+    description='Analyze a finished DOS & band structure workflow: band structure with total and element-projected DOS on one energy zero (band_dos_elements.png), band gap (band_gap.json) and, when BoltzTraP2 ran, conductivity and Seebeck coefficient vs temperature per doping',
+    requires=['dos_band_dir'],
+    optional=[],
+    defaults={},
+    prereqs=[],
+))
+def analyze_vasp_workflow_of_dos_band(
+    dos_band_dir: str,
+) -> dict:
+    '''
+    Analyze VASP workflow of density of states (DOS) and band structure calculations
+    '''
+    try:
+        schemas.AnalyzeVaspWorkflowOfDosBand(dos_band_dir=dos_band_dir)
+    except Exception as e:
+        return {
+            'status': 'error',
+            'message': f'Invalid input parameters: {str(e)}'
+        }
+
+    try:
+        import shutil
+        from masgent.utils import dos_band_pipeline as dbp
+
+        # Uploads may add a top-level folder: the calculation root is the folder that holds 04_band.
+        base = Path(dos_band_dir)
+        roots = [base] + sorted(p.parent.parent for p in base.rglob('04_band/vasprun.xml'))
+        root = next((r for r in roots if (r / '04_band' / 'vasprun.xml').is_file()), base)
+        needed = ['02_scf/EIGENVAL', '02_scf/OUTCAR', '03_dos/vasprun.xml', '04_band/vasprun.xml', '04_band/KPOINTS']
+        missing = [n for n in needed if not (root / n).is_file()]
+        if missing:
+            return {'status': 'error',
+                    'message': f'The folder is missing {", ".join(missing)}. Upload the whole finished dos_band_calculations folder '
+                               '(02_scf, 03_dos and 04_band with their outputs).'}
+
+        out_dir = Path(os.environ.get('MASGENT_SESSION_RUNS_DIR') or root)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        info = dbp.plot_band_dos(root, out_dir)
+        same = out_dir.resolve() == root.resolve()
+        if not same:
+            for name in ('workflow_settings.json', 'workflow_report.json', 'band_kpath.json', 'magnetic_selection.json',
+                         'electronic_classification.json', 'parallel_report.json', 'CONTCAR.relaxed'):
+                if (root / name).is_file():
+                    shutil.copy2(root / name, out_dir / name)
+
+        gap = info['band_gap']
+        gap_eV = float(gap.get('energy') or 0.0)
+        if gap_eV > 0:
+            verdict = (f'Band gap {gap_eV:.3f} eV, {"direct" if gap.get("direct") else "indirect"}'
+                       + (f' ({gap["transition"]})' if gap.get('transition') else '') + '.')
+        else:
+            verdict = 'Metallic along the band path (no gap).'
+        result = {
+            'status': 'success',
+            'band_dos_plot': info['figure'],
+            'band_gap_json': str(out_dir / 'band_gap.json'),
+            'band_gap_eV': round(gap_eV, 4),
+            'energy_reference_eV': round(float(info['energy_reference_eV']), 4),
+        }
+
+        transport_note = ''
+        by_doping = root / '05_btp2' / 'by_doping'
+        if by_doping.is_dir():
+            if not same:
+                shutil.copytree(by_doping, out_dir / '05_btp2' / 'by_doping', dirs_exist_ok=True)
+                if (root / '05_btp2' / 'btp2_output_manifest.json').is_file():
+                    shutil.copy2(root / '05_btp2' / 'btp2_output_manifest.json', out_dir / '05_btp2' / 'btp2_output_manifest.json')
+            transport = _dos_band_transport_summary(by_doping)
+        elif list((root / '05_btp2').glob('*.dope.condtens')):
+            try:
+                dbp.btp2_postprocess(root, out_dir / '05_btp2')
+                transport = _dos_band_transport_summary(out_dir / '05_btp2' / 'by_doping')
+            except ImportError:
+                transport, transport_note = {}, ' BoltzTraP2 output found, but BoltzTraP2 is not installed here to post-process it.'
+        else:
+            transport, transport_note = {}, ' No BoltzTraP2 transport results in the folder.'
+        for name, values in transport.items():
+            result[f'sigma_{name}_{values["T_K"]:g}K_S_cm'] = float(f'{values["sigma_S_cm"]:.4g}')
+            result[f'seebeck_{name}_{values["T_K"]:g}K_uV_K'] = round(values['seebeck_bte_uV_K'], 2)
+        if transport:
+            transport_note = ' Transport at ~300 K: ' + '; '.join(
+                f'{name}: sigma {v["sigma_S_cm"]:.3g} S/cm, S {v["seebeck_bte_uV_K"]:.1f} uV/K (BTE), {v["seebeck_wang_uV_K"]:.1f} uV/K (Wang et al.)'
+                for name, v in transport.items()) + '.'
+
+        # Written analysis of the graphs (shown in the run's Analysis tab; also graph_analysis.md).
+        try:
+            from masgent.utils import dos_band_analysis as dba
+            edges = dba.edge_character(root, float(info['energy_reference_eV']), gap_eV)
+            dbp.write_json(out_dir / dba.EDGE_JSON, edges)
+        except Exception:
+            pass
+        try:
+            from masgent.utils import dos_band_analysis as dba
+            dba.write(out_dir)
+            result['graph_analysis'] = str(out_dir / dba.ANALYSIS_MD)
+        except Exception as error:
+            transport_note += f' (Graph analysis could not be written: {error}.)'
+
+        result['message'] = (f'Analyzed the DOS/band workflow in {dos_band_dir}. {verdict} Energy zero: {info["energy_reference"]} '
+                             f'({info["energy_reference_eV"]:.4f} eV); band path: {info["kpath_scheme"] or "from 04_band/KPOINTS"}.'
+                             + transport_note)
+        return result
+
+    except Exception as e:
+        return {
+            'status': 'error',
+            'message': f'Error analyzing VASP DOS/band workflow: {str(e)}'
+        }
+
 @with_metadata(schemas.ToolMetadata(
     name='Run simulation using machine learning potentials (MLPs)',
     description='Run simulation using machine learning potentials (MLPs) based on given POSCAR. Supported tasks include: single point calculation, equation of state (EOS), elastic constants, and molecular dynamics (MD) simulations.',
@@ -2190,10 +2680,12 @@ def run_simulation_using_mlps(
         equilibrium_volume = volumes_fit[energies_fit.argmin()]
         scale_temp = scales[0]
         volume_temp = volumes[0]
+        structure_temp = structures[0]
         volume_at_scale_1 = volume_temp / scale_temp
+        structure_at_scale_1 = structure_temp.copy()
+        structure_at_scale_1.scale_lattice(structure_temp.volume / scale_temp)
         equilibrium_scale = equilibrium_volume / volume_at_scale_1
-        closest = min(range(len(volumes)), key=lambda i: abs(volumes[i] - equilibrium_volume))
-        structure_equilibrium = structures[closest].copy()
+        structure_equilibrium = structure_at_scale_1.copy()
         structure_equilibrium.scale_lattice(equilibrium_volume)
         structure_equilibrium.to(filename=f'{task_dir}/POSCAR_equilibrium')
         poscar_comments = f'# Generated by Masgent for EOS calculation with scale factor = {equilibrium_scale:.6f}.'
@@ -2214,6 +2706,43 @@ def run_simulation_using_mlps(
         ax.legend(frameon=True, loc='upper right')
         plt.savefig(f'{task_dir}/eos_curve.png', dpi=330)
         plt.close()
+
+    def plot_relaxation(log_path, output_path):
+        import matplotlib.pyplot as plt
+
+        with open(log_path, encoding="utf-8") as stream:
+            rows = [line.split() for line in stream]
+        points = [(int(row[1]), float(row[3]), float(row[4])) for row in rows
+                  if len(row) >= 5 and row[0].rstrip(":") == "LBFGS" and row[1].isdigit()]
+        if not points:
+            return
+        steps, energies, forces = zip(*points)
+        fig, axes = plt.subplots(2, 1, sharex=True, figsize=(8, 6), constrained_layout=True)
+        axes[0].plot(steps, energies, "o-", markersize=3)
+        axes[0].set_ylabel("Energy (eV)")
+        axes[1].plot(steps, forces, "o-", markersize=3)
+        axes[1].axhline(fmax, linestyle="--", color="C3", label="Force tolerance")
+        axes[1].set(xlabel="Optimizer step", ylabel="Maximum force (eV/Å)")
+        axes[1].legend()
+        fig.suptitle(f"Geometry relaxation using {mlps_type}")
+        fig.savefig(output_path, dpi=200)
+        plt.close(fig)
+
+    def plot_elastic_tensor(tensor, output_path):
+        import matplotlib.pyplot as plt
+
+        fig, ax = plt.subplots(figsize=(7, 6), constrained_layout=True)
+        bound = max(1.0, float(np.abs(tensor).max()))
+        image = ax.imshow(tensor, cmap="RdBu_r", vmin=-bound, vmax=bound)
+        ax.set(xticks=range(6), yticks=range(6), xticklabels=range(1, 7), yticklabels=range(1, 7),
+               xlabel="Voigt column", ylabel="Voigt row", title=f"Elastic tensor using {mlps_type}")
+        for row, column in np.ndindex(tensor.shape):
+            value = tensor[row, column]
+            ax.text(column, row, f"{value:.1f}", ha="center", va="center",
+                    color="white" if abs(value) > bound * 0.62 else "black")
+        fig.colorbar(image, ax=ax, label="GPa")
+        fig.savefig(output_path, dpi=200)
+        plt.close(fig)
 
     def parse_and_plot_md_log(logfile, mlps_type, task_dir):
         import matplotlib
@@ -2301,6 +2830,7 @@ def run_simulation_using_mlps(
                 'message': f'Invalid MLPs type: {mlps_type}.'
             }
         
+        from ase.filters import FrechetCellFilter
         from ase.optimize import LBFGS
 
         if task_type == 'single':
@@ -2308,18 +2838,18 @@ def run_simulation_using_mlps(
             os.makedirs(task_dir, exist_ok=True)
             atoms = read(poscar_path, format='vasp')
             atoms.calc = calc
+            # opt = LBFGS(FrechetCellFilter(atoms), logfile=f'{task_dir}/masgent_mlps_single.log')
             opt = LBFGS(atoms, logfile=f'{task_dir}/masgent_mlps_single.log')
-            converged = opt.run(fmax=fmax, steps=max_steps)
+            opt.run(fmax=fmax, steps=max_steps)
             atoms.write(f'{task_dir}/CONTCAR', format='vasp', direct=True, sort=True)
             comments = f'# Generated by Masgent from simulation using {mlps_type} with fmax = {fmax} eV/Å.'
             write_comments(f'{task_dir}/CONTCAR', 'poscar', comments)
             total_energy = atoms.get_potential_energy()
             energy_per_atom = total_energy / len(atoms)
+            plot_relaxation(f'{task_dir}/masgent_mlps_single.log', f'{task_dir}/relaxation_convergence.png')
             return {
                 'status': 'success',
-                'message': (f'Geometry relaxation converged using {mlps_type}.' if converged else
-                            f'Geometry relaxation using {mlps_type} reached the step limit before convergence.'),
-                'maximum_force (eV/Å)': float(np.linalg.norm(atoms.get_forces(), axis=1).max()),
+                'message': f'Completed simulation using {mlps_type} in {mlps_simulation_dir}.',
                 'simulation_log_path': f'{task_dir}/masgent_mlps_single.log',
                 'contcar_path': f'{task_dir}/CONTCAR',
                 'total_energy (eV)': float(total_energy),
@@ -2339,15 +2869,16 @@ def run_simulation_using_mlps(
                 scaled_structure.to(fmt='poscar', filename=scaled_structure_path)
                 comments = f'# Generated by Masgent for EOS calculation with scale factor = {scale:.3f} using {mlps_type}.'
                 write_comments(scaled_structure_path, 'poscar', comments)
+                structures.append(scaled_structure)
                 # Load scaled structure and perform optimization
                 atoms = read(scaled_structure_path, format='vasp')
                 atoms.calc = calc
+                # opt = LBFGS(FrechetCellFilter(atoms), logfile=f'{task_dir}/masgent_mlps_eos_{scale:.3f}.log')
                 opt = LBFGS(atoms, logfile=f'{task_dir}/masgent_mlps_eos_{scale:.3f}.log')
                 opt.run(fmax=fmax, steps=max_steps)
                 atoms.write(f'{task_dir}/CONTCAR_{scale:.3f}', format='vasp', direct=True, sort=True)
                 comments = f'# Generated by Masgent from simulation using {mlps_type} with fmax = {fmax} eV/Å.'
                 write_comments(f'{task_dir}/CONTCAR_{scale:.3f}', 'poscar', comments)
-                structures.append(Structure.from_ase_atoms(atoms))
                 energy_per_atom = atoms.get_potential_energy() / len(atoms)
                 volumes.append(atoms.get_volume())
                 energies.append(energy_per_atom)
@@ -2362,7 +2893,7 @@ def run_simulation_using_mlps(
                 'eos_curve_png_path': f'{task_dir}/eos_curve.png',
             }
         elif task_type == 'elastic':
-            from pymatgen.analysis.elasticity.strain import Strain, convert_strain_to_deformation
+            from pymatgen.analysis.elasticity.strain import Strain
             from pymatgen.analysis.elasticity.stress import Stress
             from pymatgen.analysis.elasticity.elastic import ElasticTensor
 
@@ -2375,9 +2906,10 @@ def run_simulation_using_mlps(
                 folder_name = list(D_dict.keys())[0]
                 D = D_dict[folder_name]
                 # Create deformed structure
-                strain = Strain(D)
-                deformation = convert_strain_to_deformation(strain, shape="symmetric")
-                deformed_structure = deformation.apply_to_structure(structure)
+                deformed_structure = structure.copy()
+                F = np.eye(3) + np.array(D)
+                deformed_lattice = Lattice(F @ structure.lattice.matrix)
+                deformed_structure.lattice = deformed_lattice
                 deformed_structure_path = os.path.join(task_dir, f'POSCAR_{folder_name}')
                 deformed_structure.to_ase_atoms().write(deformed_structure_path, format='vasp', direct=True, sort=True)
                 comments = f'# Generated by Masgent for elastic constants calculation with deformation {folder_name} using {mlps_type}.'
@@ -2385,6 +2917,7 @@ def run_simulation_using_mlps(
                 # Load deformed structure and perform optimization
                 atoms = read(deformed_structure_path, format='vasp')
                 atoms.calc = calc
+                # opt = LBFGS(FrechetCellFilter(atoms), logfile=f'{task_dir}/masgent_mlps_elastic_{folder_name}.log')
                 opt = LBFGS(atoms, logfile=f'{task_dir}/masgent_mlps_elastic_{folder_name}.log')
                 opt.run(fmax=fmax, steps=max_steps)
                 atoms.write(f'{task_dir}/CONTCAR_{folder_name}', format='vasp', direct=True, sort=True)
@@ -2393,14 +2926,16 @@ def run_simulation_using_mlps(
                 stress = atoms.get_stress(voigt=True)  # in eV/Å³
                 stress_gpa = stress * 160.21766208  # convert to GPa
                 stresses.append(stress_gpa)
-                strains.append(strain)
+                strains.append(D)
             eq_stress = Stress.from_voigt(stresses[0])
             strains = strains[1:]
             stresses = stresses[1:]
             # Calculate elastic constants and other properties
+            pmg_strains = [Strain(eps) for eps in strains]
             pmg_stresses = [Stress.from_voigt(sig) for sig in stresses]
-            C = ElasticTensor.from_independent_strains(strains=strains, stresses=pmg_stresses, eq_stress=eq_stress, vasp=False)
+            C = ElasticTensor.from_independent_strains(strains=pmg_strains, stresses=pmg_stresses, eq_stress=eq_stress, vasp=False)
             elastic_constants = C.voigt
+            plot_elastic_tensor(elastic_constants, f'{task_dir}/elastic_tensor.png')
             K_V = C.k_voigt
             K_R = C.k_reuss
             K_H = C.k_vrh
@@ -2437,29 +2972,24 @@ def run_simulation_using_mlps(
             atoms.calc = calc
             MaxwellBoltzmannDistribution(atoms, temperature_K=temperature)
             Stationary(atoms)
-            log_interval = max(1, md_steps // 200)
             dyn = NoseHooverChainNVT(
                 atoms=atoms,
                 timestep=md_timestep * units.fs,
                 temperature_K=temperature,
                 tdamp=100 * md_timestep * units.fs,
                 trajectory=f'{task_dir}/masgent_mlps_md.traj',
-                loginterval=log_interval,
+                loginterval=10,
                 append_trajectory=False,
             )
-            logger = MDLogger(
+            dyn.attach(MDLogger(
                 dyn=dyn,
                 atoms=atoms,
                 logfile=f'{task_dir}/masgent_mlps_md.log',
                 header=True,
                 peratom=True,
                 mode='w',
-            )
-            dyn.attach(logger, interval=log_interval)
+            ), interval=10)
             dyn.run(md_steps)
-            if md_steps % log_interval:
-                logger()
-            atoms.write(f'{task_dir}/CONTCAR', format='vasp', direct=True, sort=True)
             parse_and_plot_md_log(f'{task_dir}/masgent_mlps_md.log', mlps_type, task_dir)
             return {
                 'status': 'success',

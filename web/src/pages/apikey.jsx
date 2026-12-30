@@ -3,6 +3,70 @@ import { api } from '../api.js';
 import { useWorkspace } from '../context.js';
 import { Icon, useToast } from '../ui.jsx';
 
+/** Keys for the AI assistant's model providers: paste, verify with the provider, store on the server. */
+export function AiKeysPanel({ onChange }) {
+  const { reportError } = useWorkspace();
+  const toast = useToast();
+  const [keys, setKeys] = useState(null);
+  const [editing, setEditing] = useState('');
+  const [value, setValue] = useState('');
+  const [show, setShow] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+
+  useEffect(() => { api('/assistant/keys').then(data => setKeys(data.keys)).catch(reportError); }, [reportError]);
+
+  async function apply(path, body, entry) {
+    setBusy(entry.key); setError('');
+    try {
+      const next = await api('/assistant/keys' + path, body);
+      setKeys(next.keys); setEditing(''); setValue(''); setShow(false);
+      if (path) toast(`${entry.provider} key removed.`, { tone: 'success' });
+      else toast(next.verified ? `${entry.provider} key verified and saved.`
+        : `${entry.provider} key saved. The provider did not confirm it right now (it may be rate-limited or out of credit).`,
+        { tone: next.verified ? 'success' : 'warning' });
+      onChange?.();
+    } catch (err) {
+      if (err.status === 401) reportError(err); else setError(err.message);
+    } finally { setBusy(''); }
+  }
+  const open = name => { setEditing(editing === name ? '' : name); setValue(''); setError(''); setShow(false); };
+
+  if (!keys) return <div className="skeleton-group"><div className="skeleton" /><div className="skeleton" /></div>;
+  return <div className="ai-keys">
+    <ul className="ai-key-list">{keys.map(entry => <li key={entry.key} className={editing === entry.key ? 'open' : ''}>
+      <div className="ai-key-row">
+        <span className={'cap-dot apikey-dot ' + (entry.configured ? 'ok' : 'off')}><Icon name={entry.configured ? 'check' : 'close'} size={12} /></span>
+        <div className="ai-key-name">
+          <strong>{entry.provider}</strong>
+          <small>{entry.configured ? `${entry.masked} · ${entry.source === 'saved' ? 'saved in this workspace' : 'set by the server environment'}`
+            : entry.models.join(', ')}</small>
+        </div>
+        <div className="ai-key-actions">
+          {entry.configured && entry.source === 'saved' && <button type="button" className="btn btn-ghost btn-sm danger-text" disabled={busy === entry.key}
+            onClick={() => apply('/remove', { key_name: entry.key }, entry)} aria-label={`Remove ${entry.provider} key`}><Icon name="trash" size={14} /></button>}
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => open(entry.key)} aria-expanded={editing === entry.key}>
+            {editing === entry.key ? 'Cancel' : entry.configured ? 'Replace' : 'Add key'}</button>
+        </div>
+      </div>
+      {editing === entry.key && <form className="apikey-form" onSubmit={event => { event.preventDefault(); apply('', { key_name: entry.key, value }, entry); }}>
+        <div className="input-affix">
+          <input autoFocus type={show ? 'text' : 'password'} value={value} onChange={event => setValue(event.target.value)} required minLength={16} maxLength={256}
+            placeholder={`Paste your ${entry.provider} API key`} autoComplete="off" spellCheck={false} aria-label={`${entry.provider} API key`} />
+          <button type="button" className="affix-button" onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button>
+        </div>
+        <button className="btn btn-primary" disabled={busy === entry.key || value.trim().length < 16}>
+          {busy === entry.key ? <><span className="spinner spinner-light" /> Verifying…</> : <>Verify &amp; save</>}
+        </button>
+        <small className="apikey-note ai-key-help">No key yet? <a href={entry.url} target="_blank" rel="noreferrer">Create one with {entry.provider} ↗</a></small>
+      </form>}
+    </li>)}</ul>
+    {error && <p className="alert alert-error shake" role="alert"><Icon name="alert" size={16} /> {error}</p>}
+    <small className="apikey-note">Each key is checked with its provider, stored only on this server, and never sent back to your browser.
+      Anyone with the workspace password can use the saved keys.</small>
+  </div>;
+}
+
 /** Paste-and-verify form for the Materials Project API key. The key is never shown again after saving. */
 export function ApiKeyForm({ onChange, compact }) {
   const { reloadCatalog, reportError } = useWorkspace();
