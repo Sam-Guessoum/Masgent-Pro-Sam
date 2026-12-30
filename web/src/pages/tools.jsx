@@ -32,7 +32,7 @@ export function ToolsPage({ page, toolId }) {
   const { groups } = useWorkspace();
   const group = groups.find(item => item.page === page) || groups[0];
   const tool = group?.tools.find(item => item.id === toolId) || group?.tools.find(item => !item.unavailable) || group?.tools[0];
-  if (!group || !tool) return <EmptyState icon="alert" title="Toolkit not found"><a href="#/">Back to dashboard</a></EmptyState>;
+  if (!group || !tool) return <EmptyState icon="alert" title="Module not found"><a href="#/">Back to dashboard</a></EmptyState>;
 
   const sections = [];
   for (const item of group.tools) {
@@ -44,7 +44,7 @@ export function ToolsPage({ page, toolId }) {
   return <div className="stack-lg">
     <header className="page-head">
       <span className="page-icon"><Icon name={groupIcons[group.page] || 'sparkle'} size={22} /></span>
-      <div><p className="eyebrow">Simulation toolkit</p><h1>{group.title}</h1>
+      <div><p className="eyebrow">Simulation module</p><h1>{tool.title}</h1>
         <p className="muted">{group.tools.length} tools · {group.tools.filter(item => !item.unavailable).length} available on this server</p></div>
     </header>
     <div className="tools-layout">
