@@ -623,6 +623,10 @@ const toolGuide = {
 };
 
 const figureIndex = {
+  "dos_band_si": ["Band structure + element-projected DOS · diamond Si, indirect gap 0.612 eV", "", "Masgent run · VASP 6.2.1 (PBE), workflow aligned with Q_Infinite DOS_Band", "Band structure & DOS · Si"],
+  "dos_band_al": ["Band structure + element-projected DOS · fcc Al (metal)", "", "Masgent run · VASP 6.2.1 (PBE), workflow aligned with Q_Infinite DOS_Band", "Band structure & DOS · Al"],
+  "dos_transport_al": ["Conductivity and Seebeck vs temperature · fcc Al, BoltzTraP2 (intrinsic)", "", "Masgent run · VASP 6.2.1 (PBE), workflow aligned with Q_Infinite DOS_Band · BoltzTraP2", "Transport vs temperature"],
+  "dos_seebeck_al": ["Seebeck coefficient: BTE vs Wang et al. · fcc Al (intrinsic)", "", "Masgent run · VASP 6.2.1 (PBE), workflow aligned with Q_Infinite DOS_Band · BoltzTraP2", "Seebeck: BTE vs Wang et al."],
   "encut_tests": [
     "Plane-wave cutoff convergence",
     "https://github.com/IMPDGroup/Masgent/blob/ba6d47a7de517f15fd57f43ce7ba03851e9fd35e/examples/1.%20Density%20Functional%20Theory%20(DFT)%20Simulations/1.3%20Standard%20VASP%20Workflow%20Preparation%20and%20Output%20Analysis/convergence_tests/encut_tests.png",
@@ -791,7 +795,7 @@ const toolFigures = {
     "neb_energy_profile",
     "liu-12"
   ],
-  "generate_vasp_workflow_of_dos_band": [],
+  "generate_vasp_workflow_of_dos_band": ["dos_band_si", "dos_band_al", "dos_transport_al", "dos_seebeck_al"],
   "analyze_vasp_workflow_of_convergence_tests": [
     "encut_tests",
     "kpoint_tests",
@@ -812,7 +816,8 @@ const toolFigures = {
     "neb_energy_profile",
     "liu-12"
   ],
-  "analyze_vasp_workflow_of_dos_band": [],
+  "analyze_vasp_workflow_of_dos_band": ["dos_band_si", "dos_band_al", "dos_transport_al", "dos_seebeck_al"],
+  "run_vasp_workflow_of_dos_band": ["dos_band_si", "dos_band_al", "dos_transport_al", "dos_seebeck_al"],
   "analyze_features_for_machine_learning": [
     "correlation_matrix",
     "liu-13"
@@ -868,13 +873,13 @@ function ReferenceFigures({ tool }) {
     <summary><strong>{keys.length === 1 ? 'Example' : 'Examples'}</strong></summary>
     {keys.length > 1 && <div className="presets">{keys.map((key, i) =>
       <button type="button" className="preset" key={key} aria-pressed={key === id}
-        onClick={() => select(i)}>{figureIndex[key][0]}</button>)}</div>}
+        onClick={() => select(i)}>{figureIndex[key][3] || figureIndex[key][0]}</button>)}</div>}
     <figure>
       <a href={image} target="_blank" rel="noreferrer">
         <img key={id} width="100%" loading="lazy" src={image} alt={title} />
       </a>
-      <figcaption><strong>{title}</strong><br /><small className="muted">Example · 
-        <span>{credit.startsWith("Liu") ? "Liu et al. · CC BY 4.0" : "Reference plot"}</span>
+      <figcaption><strong>{title}</strong><br /><small className="muted">Example ·{' '}
+        <span>{credit.startsWith("Liu") ? "Liu et al. · CC BY 4.0" : credit.startsWith("Masgent run") ? credit : "Reference plot"}</span>
         {' · '}<a href={image} download>Download PNG</a></small>
       </figcaption>
     </figure>
