@@ -6,6 +6,7 @@ import { api, encodeFile } from '../api.js';
 import { useWorkspace } from '../context.js';
 import { AimdPanel } from './aimd.jsx';
 import { NebPanel } from './neb.jsx';
+import { WORKFLOW_EXAMPLES, WorkflowExamples } from './workflowexamples.jsx';
 import { ApiKeyForm } from './apikey.jsx';
 import { DosBandRunPanel, isDosBandTool } from '../analysis.jsx';
 import { DropZone, EmptyState, Icon, Markdown, groupIcons, navigate, runtimeLabels, useToast } from '../ui.jsx';
@@ -288,7 +289,8 @@ function StandardTool({ tool }) {
     {tool.unavailable && tool.id === 'generate_vasp_poscar' ? <div className="card inset"><ApiKeyForm /></div> : null}
     {tool.unavailable && tool.id !== 'generate_vasp_poscar' ? <div className="alert alert-warning"><Icon name="alert" size={18} />
       <div><strong>This tool needs server setup.</strong><p>{tool.unavailable}</p><a href="#/system">Check system status</a></div></div> : null}
-    {qLinks[tool.id] != null && catalogHasResults ? <QResults tool={tool} /> : <ReferenceFigures tool={tool} />}
+    {WORKFLOW_EXAMPLES[tool.id] ? <WorkflowExamples toolId={tool.id} fallback={<ReferenceFigures tool={tool} />} />
+      : qLinks[tool.id] != null && catalogHasResults ? <QResults tool={tool} /> : <ReferenceFigures tool={tool} />}
     {tool.id === "run_simulation_using_mlps" && <MlpBenchmark />}
     {onCluster ? <ClusterPanel /> : !tool.unavailable && <ToolForm tool={tool} />}
   </section>;

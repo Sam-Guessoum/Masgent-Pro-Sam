@@ -173,7 +173,7 @@ def build_neb_job(form, initial, final, bulk, workflow):
     if bulk is not None and metal and not mace:
         config["transport"]["vacancy"]["formation_entropy_kB"] = 0.0
         warnings.append("No MACE Python was given, so the vacancy formation entropy is set to 0. "
-                        "This can change D* by about a factor of 2.")
+                        "D* then comes out lower by a factor of exp(S_f/k_B): about 12 for vacancies in Al (S_f = 2.47 k_B).")
     if bulk is not None and metal and len(elements) > 1:
         warnings.append("A multi-element alloy needs transport.vacancy.formation_energy_eV, which depends on the "
                         "chemical potential of the removed element. Without it the transport stage stops with a message.")

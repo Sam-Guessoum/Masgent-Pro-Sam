@@ -179,7 +179,7 @@ export function NebPanel() {
         {input('account', 'Slurm account', { required: false, placeholder: 'Your default' })}
         {input('vasp_module', 'VASP module', {}, 'It must provide a VTST build of VASP for the NEB.')}
         {(bulk.name || bulk.upload) && info?.metal && input('mace_python', 'MACE Python on the cluster', { required: false, placeholder: '/path/to/venv_mace/bin/python' },
-          'For the vacancy formation entropy. Without it the entropy is set to 0.')}
+          'For the vacancy formation entropy. Without it the entropy is set to 0, which lowers D* by a factor of exp(S_f/k_B), about 12 for Al.')}
         <div className="field field-wide"><span className="field-label"><label htmlFor="neb-setup">Extra setup commands</label><span className="optional">optional</span></span>
           <textarea id="neb-setup" rows={2} spellCheck={false} value={form.setup} placeholder="Not needed"
             onChange={event => set('setup', event.target.value)} />

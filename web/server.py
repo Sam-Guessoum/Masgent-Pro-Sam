@@ -479,7 +479,8 @@ def create_app():
 
     @app.after_request
     def protect_response(response):
-        response.headers["Cache-Control"] = "no-store"
+        # Everything is private and changes, except figures a route marks as fixed (still only for this browser).
+        response.headers["Cache-Control"] = response.headers.pop("X-Masgent-Cache", None) or "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         # A route may set a stricter policy (cluster result files are served sandboxed).
         response.headers.setdefault("Content-Security-Policy",
