@@ -4,7 +4,7 @@ import './style.css';
 import { api } from './api.js';
 import { WorkspaceContext } from './context.js';
 import { Icon, ToastProvider, groupIcons, navigate, useHashRoute, useInterval, useTheme, useToast } from './ui.jsx';
-import { Dashboard } from './pages/dashboard.jsx';
+import { Dashboard, modules, TuringResults } from './pages/dashboard.jsx';
 import { ToolsPage } from './pages/tools.jsx';
 import { Library } from './pages/library.jsx';
 import { Assistant } from './pages/assistant.jsx';
@@ -192,8 +192,14 @@ function Workspace({ signOut, sessionEnded, theme, toggleTheme, connection }) {
       toast('Crystal selected. Choose a tool to use it as input.', { tone: 'success' });
       navigate('tools', mlp && !mlp.unavailable ? 'mlp' : 'build');
     }} />;
+  } else if (section === 'turing') {
+    page = <TuringResults key={first} moduleId={first} />;
   } else if (section === 'tools') {
-    page = <ToolsPage page={first || groups[0]?.page} toolId={second} />;
+    const mod = modules.find(m=>m.id===second);
+    page = <div className="stack">
+      {mod && <div className="section-head"><strong>{mod.title}</strong><a className="btn btn-ghost" href={'#/turing/'+mod.id}>View Turing results</a></div>}
+      <ToolsPage page={first || groups[0]?.page} toolId={second} />
+    </div>;
   } else if (section === 'results') {
     page = <Library runId={first} />;
   } else if (section === 'jobs') {
@@ -209,7 +215,7 @@ function Workspace({ signOut, sessionEnded, theme, toggleTheme, connection }) {
   }
 
   const link = (target, label, icon, extra) => {
-    const current = target === '' ? section === '' : section + (section === 'tools' ? '/' + (first || groups[0]?.page) : '') === target;
+    const current = target === '' ? section === '' : section === 'tools' ? [section,first,second].filter(Boolean).join('/') === target : section === target;
     return <a href={'#/' + target} className="nav-link" aria-current={current ? 'page' : undefined}>
       <Icon name={icon} /><span>{label}</span>{extra}
     </a>;
@@ -224,10 +230,16 @@ function Workspace({ signOut, sessionEnded, theme, toggleTheme, connection }) {
         <nav aria-label="Workspace">
           {link('', 'Dashboard', 'home')}
           {link('explorer', 'Materials explorer', 'atom')}
-          <p className="nav-heading">Simulation tools</p>
+          {link('turing','Turing results','folder')}
+          <p className="nav-heading">Simulation modules</p>
+          {modules.map(m=>{
+            const tool=catalog?.tools.find(t=>t.id===m.id);
+            return tool && <React.Fragment key={m.id}>{link('tools/'+tool.page+'/'+m.id,m.title,groupIcons[tool.page]||'sparkle')}</React.Fragment>;
+          })}
+          <details><summary className="nav-heading" style={{cursor:'pointer'}}>Supporting tools</summary>
           {groups.map(group => <React.Fragment key={group.page}>{link('tools/' + group.page, group.title, groupIcons[group.page] || 'sparkle',
             <span className="nav-count">{group.tools.filter(tool => !tool.unavailable).length}</span>)}</React.Fragment>)}
-          <p className="nav-heading">Workspace</p>
+          </details><p className="nav-heading">Workspace</p>
           {link('jobs', 'Job queue', 'clock', active ? <span className="nav-live">{active}</span> : null)}
           {link('results', 'Results library', 'folder')}
           {link('assistant', 'AI assistant', 'chat')}
