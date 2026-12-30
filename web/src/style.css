@@ -1412,3 +1412,44 @@ input:hover:not(:focus):not(:disabled), select:hover:not(:focus):not(:disabled),
 .model-picker { flex: 1; min-width: 12rem; display: flex; align-items: center; gap: .5rem; font-size: .85rem; }
 .ai-key-section { margin: .3rem 0 -.3rem; font-size: .74rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-3); }
 @media (max-width: 640px) { .custom-form { grid-template-columns: 1fr; } }
+
+/* Sidebar icons: redraw their outline, glow, and move in a way that fits each symbol */
+.nav-icon { flex: none; transform-origin: 50% 50%; transform-box: fill-box; overflow: visible;
+  transition: color var(--fast) var(--ease), filter var(--med) var(--ease); }
+.nav-link:hover .nav-icon, .nav-link:focus-visible .nav-icon { color: #aebcff; filter: drop-shadow(0 0 6px rgba(130, 155, 255, .55)); }
+.nav-link[aria-current=page] .nav-icon { color: #9fb0ff; }
+.nav-link:hover .nav-icon path, .nav-link:focus-visible .nav-icon path { stroke-dasharray: 1; animation: draw .7s var(--ease) both; }
+.nav-link:hover .nav-icon, .nav-link:focus-visible .nav-icon { animation: var(--ni-anim, niPop) var(--ni-time, .6s) var(--ni-ease, var(--ease-spring)) both; }
+.ni-home     { --ni-anim: niHop; }
+.ni-atom     { --ni-anim: niSpin; --ni-time: 1.1s; --ni-ease: var(--ease); }
+.ni-sparkle  { --ni-anim: niTwinkle; --ni-time: .8s; }
+.ni-cube     { --ni-anim: niTurn; --ni-time: .8s; --ni-ease: var(--ease); }
+.ni-grain    { --ni-anim: niPulse; --ni-time: .7s; }
+.ni-layers   { --ni-anim: niLift; }
+.ni-file     { --ni-anim: niTilt; }
+.ni-flow     { --ni-anim: niNudge; }
+.ni-bolt     { --ni-anim: niFlash; --ni-time: .7s; --ni-ease: linear; }
+.ni-brain    { --ni-anim: niPulse; --ni-time: .9s; }
+.ni-clock    { --ni-anim: niSpin; --ni-time: .9s; --ni-ease: var(--ease-inout); }
+.ni-folder   { --ni-anim: niOpen; }
+.ni-chat     { --ni-anim: niWobble; --ni-time: .7s; }
+.ni-gauge    { --ni-anim: niNeedle; --ni-time: .8s; }
+.ni-help     { --ni-anim: niWobble; --ni-time: .7s; }
+.ni-logout   { --ni-anim: niExit; --ni-time: .6s; }
+@keyframes niPop { 40% { transform: scale(1.18); } 100% { transform: none; } }
+@keyframes niHop { 30% { transform: translateY(-3px) scale(1.06); } 55% { transform: translateY(0) scale(.97, 1.03); } 75% { transform: translateY(-1px); } 100% { transform: none; } }
+@keyframes niSpin { to { transform: rotate(360deg); } }
+@keyframes niTwinkle { 0% { transform: scale(1) rotate(0); } 35% { transform: scale(1.25) rotate(18deg); } 65% { transform: scale(.92) rotate(-8deg); } 100% { transform: none; } }
+@keyframes niTurn { 0% { transform: perspective(60px) rotateY(0); } 100% { transform: perspective(60px) rotateY(360deg); } }
+@keyframes niPulse { 0%, 100% { transform: scale(1); } 30% { transform: scale(1.22); } 55% { transform: scale(.95); } 75% { transform: scale(1.08); } }
+@keyframes niLift { 35% { transform: translateY(-3px) scale(1.05); } 70% { transform: translateY(1px); } 100% { transform: none; } }
+@keyframes niTilt { 30% { transform: rotate(-12deg) scale(1.06); } 60% { transform: rotate(6deg); } 100% { transform: none; } }
+@keyframes niNudge { 25% { transform: translateX(3px); } 50% { transform: translateX(-1px); } 75% { transform: translateX(2px); } 100% { transform: none; } }
+@keyframes niFlash { 0%, 100% { opacity: 1; transform: none; } 15% { opacity: .3; transform: scale(1.15); } 30% { opacity: 1; } 45% { opacity: .5; } 60% { opacity: 1; transform: scale(1.05); } }
+@keyframes niOpen { 35% { transform: perspective(40px) rotateX(18deg) translateY(-1px); } 100% { transform: none; } }
+@keyframes niWobble { 20% { transform: rotate(-14deg); } 45% { transform: rotate(10deg); } 70% { transform: rotate(-5deg); } 100% { transform: none; } }
+@keyframes niNeedle { 30% { transform: rotate(-25deg); } 65% { transform: rotate(20deg); } 100% { transform: none; } }
+@keyframes niExit { 40% { transform: translateX(4px); opacity: .55; } 41% { transform: translateX(-4px); } 100% { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .nav-link:hover .nav-icon, .nav-link:focus-visible .nav-icon, .nav-link:hover .nav-icon path, .nav-link:focus-visible .nav-icon path { animation: none; }
+}

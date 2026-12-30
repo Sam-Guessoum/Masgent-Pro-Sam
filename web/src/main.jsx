@@ -255,7 +255,7 @@ function Workspace({ signOut, sessionEnded, theme, toggleTheme, connection }) {
   const link = (target, label, icon, extra) => {
     const current = target === '' ? section === '' : section + (section === 'tools' ? '/' + (first || groups[0]?.page) : '') === target;
     return <a href={'#/' + target} className="nav-link" aria-current={current ? 'page' : undefined}>
-      <Icon name={icon} /><span>{label}</span>{extra}
+      <Icon name={icon} className={'nav-icon ni-' + icon} /><span>{label}</span>{extra}
     </a>;
   };
 
@@ -281,7 +281,7 @@ function Workspace({ signOut, sessionEnded, theme, toggleTheme, connection }) {
         <ClusterConnections connection={connection} compact />
         <AccountCard theme={theme} toggleTheme={toggleTheme} />
         {connection.upstream_auth ? <p className="cluster-session">Manage sign-out in your institution’s portal.</p>
-          : <button className="nav-link nav-signout" onClick={signOut}><Icon name="logout" /><span>Sign out</span></button>}
+          : <button className="nav-link nav-signout" onClick={signOut}><Icon name="logout" className="nav-icon ni-logout" /><span>Sign out</span></button>}
       </aside>
       <div className="scrim" onClick={() => setNavOpen(false)} aria-hidden="true" />
       <div className="main-column">
