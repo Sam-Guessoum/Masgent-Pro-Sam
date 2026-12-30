@@ -85,7 +85,7 @@ function Curve({rows}){
   </div>;
 }
 
-function FileResult({file}){
+export function FileResult({file}){
   const [url,setUrl]=useState(''),[content,setContent]=useState(null);
   const image=/\.(png|jpe?g|webp)$/i.test(file.name);
   useEffect(()=>{
@@ -117,7 +117,7 @@ const notes17=[
   ['Al (100) · interface separation','Energy change per unit area as a periodic crystal opens along one plane. This is an ideal unrelaxed cleavage test for identical materials.'],
   ['Al · vacancy migration','Climbing-image NEB with seven images and the ASE EMT potential. The peak estimates the barrier for a neighboring atom to fill a vacancy.']
 ];
-function RunGallery({moduleId}){
+export function RunGallery({moduleId}){
   const ix=Math.max(0,modules.findIndex(m=>m.id===moduleId));
   const [all,toggle]=useState(false);
   const outputs=React.useMemo(()=>modules.map((m,i)=>new File([examples17[i+1]],'2882767-'+m.id+'.csv',{type:'text/csv'})),[]);
@@ -133,7 +133,7 @@ function RunGallery({moduleId}){
   </section>;
 }
 
-function Incoming({name,revision}){
+export function Incoming({name,revision}){
   const [file,set]=useState(null),[error,warn]=useState('');
   useEffect(()=>{
     const controller=new AbortController();
