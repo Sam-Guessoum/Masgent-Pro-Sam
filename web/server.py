@@ -752,6 +752,61 @@ def create_app():
     def figure_content(sha):
         return figure_fetch("git/blobs/"+sha,"application/vnd.github.raw+json").content
 
+    plot_lock=Lock()
+    plot_assets={"Surface/examples/FeCoCrNi_FCC_111_O/data/adsorption_energies.csv":"1b4d734b03bb0e402efc7544770b592535e8ce96","Surface/examples/FeCoCrNi_FCC_111_O/data/coverage_energies.csv":"2366e6e4646ed63adf238ebbe070719f1bfd07f7","Surface/examples/FeCoCrNi_FCC_111_O/data/coverage_manifest.csv":"ea5b42791b5c9b17063e4311825c14c87fb2684d","Surface/examples/FeCoCrNi_FCC_111_O/data/coverage_structure.csv":"9ba8ffce5ab53b0edf9329f68d1bd58e60c0df44","Surface/examples/FeCoCrNi_FCC_111_O/data/electronic_structure.csv":"f9ad06c45e7e0a42f0acfe1c36f5e54862314fe7","Surface/examples/FeCoCrNi_FCC_111_O/data/electronic_structure_adsorbate.csv":"f75f4794524ffec56b92af53143b49c05c521f46","Surface/examples/FeCoCrNi_FCC_111_O/data/migration_results.csv":"9bc7d53354bf7f7960092569d7b34c339dadfbf5","Surface/examples/FeCoCrNi_FCC_111_O/data/screen_energies.csv":"18046e9c048797052602554088a505a7bbeedcd6","Surface/examples/FeCoCrNi_FCC_111_O/data/surface_energies.csv":"c1fe38511d7df69aab32b5b4e4f61514df3f1b01","Surface/examples/FeCoCrNi_FCC_111_O/data/thickness_convergence.csv":"4fff34ede4c90ebba4c6abd3200b73738bbf247d","Surface/examples/MoNbTaVW_BCC_110_O/data/adsorption_energies.csv":"a6f997822eeae3235fb335e7952210670c7c4ebf","Surface/examples/MoNbTaVW_BCC_110_O/data/coverage_energies.csv":"45158054969a57ff7a9b528f2a2379f53790a412","Surface/examples/MoNbTaVW_BCC_110_O/data/electronic_structure.csv":"a6509a56c01ef0f59587f40af173bcd1f55fc7bd","Surface/examples/MoNbTaVW_BCC_110_O/data/electronic_structure_adsorbate.csv":"aaf431fe1e500fd04dd8bcafc54a80eeb4af5906","Surface/examples/MoNbTaVW_BCC_110_O/data/migration_results.csv":"6637a5f73f6a6b34b90ed52e56597d94caf16ed6","Surface/examples/MoNbTaVW_BCC_110_O/data/screen_energies.csv":"0e7479e30f28377b4214585f4053f231cebe30d7","Surface/examples/MoNbTaVW_BCC_110_O/data/surface_energies.csv":"eecd6dd3cad30d31b01328553cf57d794c7bd59a","Surface/examples/MoNbTaVW_BCC_110_O/data/thickness_convergence.csv":"29ed3bd0657c4166370af968258712006d87147e","Surface/plot_coverage.py":"6449d36161796ab3796b7d356b19d8f7b12ec266","Surface/plot_electronic.py":"97ee0b7b561ba2ef3b9038c8826803f9ec12fca5","Surface/plot_palette.py":"78f6cd90956ed41a38b8dddbf552bcf379840223","interface/examples/Al_MgAl2Cu/figures/B1_gamma_surface.csv":"66b98aeb44d33092a2c093918d8a468e52f44e27","interface/examples/Al_MgAl2Cu/figures/B7_interlayer_relaxation.csv":"99a359d65dfe51894a1943fdc44d439c1a13a16b","interface/examples/Al_MgAl2Cu/figures/B8_charge_density_difference_candidate_00003.csv":"7387cd7e67742e670b9fe05176abf11e20f4b7e8","interface/examples/Al_MgAl2Cu/figures/B9_interface_pdos_candidate_00003.csv":"dd7a4c383efc8eea97ffd766d4e8edafbc5ff6ae","interface/examples/Al_MgO/B1_gamma_surface.csv":"bcbc2204895e1f16a69481b1314126526bc9e3e9","interface/examples/Al_MgO/B7_interlayer_relaxation.csv":"54e4ba0c159c0af09a33ff16cd54949bae28f92b","interface/examples/Al_MgO/B8_charge_density_difference_candidate_00007.csv":"fb95145f168d271cb20908c037685301418a4325","interface/examples/Al_MgO/B9_interface_pdos_candidate_00007.csv":"f0251f212d1083bd878808432b1f4a9ed8885e86","interface/plot_results.py":"9808f8c568ad90b917053bc96cf721b33d5918f3"}
+    plot_runner="from pathlib import Path\nimport pandas as pd\nimport numpy as np\nimport matplotlib.pyplot as plt\nimport sys, json\nroot=Path.cwd()\nsys.path.insert(0,str(root))\nsrc=root/'calculations'\nout=root/'generated'\nout.mkdir()\nerrors=[]\ndef attempt(label,fn):\n    try: fn()\n    except (Exception,SystemExit) as exc:\n        errors.append(label+' · check the required columns and converged rows')\n    finally: plt.close('all')\ndef read(name):\n    return pd.read_csv(src/name,nrows=50000)\ndef registry():\n    import plot_results as interface\n    interface.mpl.rcParams['savefig.dpi']=175\n    if (src/'B1_gamma_surface.csv').exists():\n        df=read('B1_gamma_surface.csv')\n        screen=df.rename(columns={'screen_W_ad_J_m2':interface.W_COL})\n        final=df.rename(columns={'final_W_ad_J_m2':interface.W_COL})\n    else:\n        screen=read('adhesion_results_screen.csv')\n        if 'termination' not in screen:screen['termination']=screen.apply(interface._termination_label,axis=1)\n        final=read('adhesion_results_final.csv') if (src/'adhesion_results_final.csv').exists() else pd.DataFrame()\n    if len(screen)>1500 or screen.groupby(['base_match','termination']).ngroups>12 or not screen[interface.W_COL].notna().any():raise ValueError()\n    for col in ['flip_lower','flip_upper']:\n        if col not in screen:screen[col]=''\n    interface.fig_b1_gamma_surface({'screen':screen,'final':final},out)\ndef native(name):\n    mod=__import__('plot_'+name)\n    mod.draw(mod.load(),out/(name+'.png'))\ndef chart(file,title,x,ys,group=None):\n    df=read(file)\n    if 'status' in df and (df.status=='converged').any():df=df[df.status=='converged']\n    if file.startswith('B7_'):df['Displacement_A']=df.z_final_A-df.z_initial_A\n    if file.startswith('B9_'):ys=list(df.columns[1:13])\n    if x=='Row':df[x]=np.arange(1,len(df)+1)\n    ys=[y for y in ys if y in df and pd.to_numeric(df[y],errors='coerce').notna().any()]\n    if not ys:raise ValueError()\n    fig,axes=plt.subplots(len(ys),1,figsize=(8,2.7*len(ys)+.7),squeeze=False,layout='constrained')\n    groups=list(df.groupby(group)) if group and group in df else [('',df)]\n    if len(groups)>30:raise ValueError()\n    fig.suptitle(title,fontsize=14)\n    for ax,y in zip(axes[:,0],ys):\n        for label,g in groups:\n            d=g[[x,y]].apply(pd.to_numeric,errors='coerce').replace([np.inf,-np.inf],np.nan).dropna().sort_values(x)\n            if len(d):ax.plot(d[x],d[y],'.' if x in ['Row','lateral_A'] else ('-' if len(d)>100 else 'o-'),label=str(label),lw=1.4)\n        if not ax.lines:raise ValueError()\n        ax.set_xlabel(x.replace('_',' '));ax.set_ylabel(y.replace('_',' '),fontsize=8)\n        ax.grid(alpha=.22)\n        if 1<len(groups)<=10:ax.legend(fontsize=8)\n    for ext in ['png','pdf']:fig.savefig(out/(Path(file).stem+'.'+ext),dpi=145)\nif (src/'B1_gamma_surface.csv').exists() or (src/'adhesion_results_screen.csv').exists():attempt('Registry',registry)\nfor file,name in [('coverage_energies.csv','coverage'),('electronic_structure.csv','electronic')]:\n    if (src/file).exists():attempt(name,lambda:native(name))\nspecs=[\n('B7_interlayer','Interlayer relaxation','z_initial_A',['Displacement_A'],'slab'),\n('B8_charge','Charge density difference','z_A',['drho_e_per_A3','cum_charge_e'],None),\n('B9_interface','Projected density of states','E_minus_Ef_eV',[],None),\n('screen_energies','Site screening','Row',['E_ads_screen_eV'],'site_type'),\n('adsorption_energies','Adsorption energies','Row',['E_ads_eV'],'slab'),\n('coverage_structure','Coverage and geometry','theta',['ads_height_A','d12_A','nn_mean_A'],None),\n('migration_results','Migration and coordination','lateral_A',['cn','site_offset_A'],'slab'),\n('surface_energies','Surface energies','Row',['E_surf_eV_per_A2'],None),\n('thickness_convergence','Slab thickness convergence','n_planes',['E_ads_eV','top_interlayer_A','dE_ads_vs_thinner_meV'],'stage')]\nfor prefix,*rest in specs:\n    for p in sorted(src.glob(prefix+'*.csv')):\n        attempt(p.stem,lambda:chart(p.name,*rest))\n(root/'notes.json').write_text(json.dumps(errors))\n"
+    @app.post('/api/material-panels/<int:case>')
+    def material_panels(case):
+        import subprocess
+        if case>3 or not q_examples_enabled():
+            return {"error":"Plotting resources unavailable."},503
+        folder=('FeCoCrNi_FCC_111_O','MoNbTaVW_BCC_110_O','Al_MgAl2Cu','Al_MgO')[case]
+        base='Surface/' if case<2 else 'interface/'
+        body=request.get_json()
+        if not isinstance(body,dict):abort(400)
+        supplied=body.get('tables')
+        if supplied is not None and (not isinstance(supplied,dict) or not supplied or len(supplied)>24):abort(400)
+        if not plot_lock.acquire(blocking=False):return {"error":"Another plot is rendering. Please retry shortly."},429
+        try:
+            with TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                calc=root/'calculations'
+                calc.mkdir()
+                for path,sha in plot_assets.items():
+                    if not path.startswith(base):continue
+                    if path.endswith('.py'):
+                        (root/Path(path).name).write_bytes(figure_content(sha))
+                    elif supplied is None and path.startswith(base+'examples/'+folder+'/'):
+                        (calc/Path(path).name).write_bytes(figure_content(sha))
+                if supplied is not None:
+                    surface=r'(?:coverage_energies|coverage_manifest|electronic_structure(?:_adsorbate)?|migration_results|screen_energies|adsorption_energies|thickness_convergence|surface_energies|coverage_structure)'
+                    interface=r'(?:B1_gamma_surface|B7_interlayer_relaxation|B8_charge_density_difference_candidate_[0-9]+|B9_interface_pdos_candidate_[0-9]+|adhesion_results_(?:screen|final))'
+                    for name,data in supplied.items():
+                        if not re.fullmatch((surface if case<2 else interface)+r'\.csv',name) or not isinstance(data,str) or len(data)>3000000:abort(400)
+                        (calc/name).write_text(data,encoding='utf-8')
+                env=dict(HOME=tmp,MPLBACKEND='Agg',OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1',PATH=os.defpath)
+                result=subprocess.run([sys.executable,'-I','-c',plot_runner],cwd=tmp,env=env,
+                                      stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=48)
+                if result.returncode:return {"error":"Rendering stopped. Try fewer tables."},422
+                files=[]
+                total=0
+                for p in sorted((root/'generated').iterdir()):
+                    if p.suffix not in ('.png','.pdf','.csv'):continue
+                    total+=p.stat().st_size
+                    if total>16000000:return {"error":"Select fewer tables to stay under 16 MB."},413
+                    files.append(dict(name=p.name,content=base64.b64encode(p.read_bytes()).decode()))
+                import io,zipfile
+                bundle=io.BytesIO()
+                with zipfile.ZipFile(bundle,'w',zipfile.ZIP_DEFLATED) as z:
+                    for f in files:
+                        z.writestr(f["name"],base64.b64decode(f["content"]))
+                    z.write(root/'notes.json','notes.json')
+                return dict(files=files,archive=base64.b64encode(bundle.getvalue()).decode(),notes=json.loads((root/'notes.json').read_text()))
+        except (requests.RequestException,ValueError,subprocess.TimeoutExpired):
+            return {"error":"The plot service timed out or could not load the required files."},502
+        finally:
+            plot_lock.release()
+
     @app.get("/api/example-figures")
     @app.get("/api/example-figures/<int:number>")
     def example_figures(number=None):
