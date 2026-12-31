@@ -221,6 +221,46 @@ function ClusterOutput({base,row}){
   </div>;
 }
 
+function SolverSession(){
+  const [state,set]=useState(null),[err,warn]=useState(''),[busy,wait]=useState(false);
+  const key=React.useRef(null);
+  const [preset,choose]=useState('short');
+  useEffect(()=>{
+    if(busy)return;
+    let live=true,timer;
+    async function check(){
+      try{const s=await api('/turing/results');if(live)set(s);}
+      catch(e){if(live)warn(e.message);}
+      finally{if(live)timer=setTimeout(check,5000);}
+    }
+    check();return ()=>{live=false;clearTimeout(timer);};
+  },[busy]);
+  async function send(action,body){
+    wait(true);warn('');
+    try{await api('/turing/'+action,body);set(null);}
+    catch(e){warn(e.message);}finally{wait(false);}
+  }
+  return <section className="card inset stack">
+    <p className="eyebrow">Turing · SQS</p>
+    <h2>Generate a disordered oxide with ICET</h2>
+    <p>Original Monte Carlo workflow for equiatomic Zr, Hf, Ce, Ti and Sn on the cation sublattice. Requires one private Slurm worker per calculation. Files remain on Turing. Download session copies before expiry or a server restart.</p>
+    {err&&<p role="alert">{err}</p>}
+    {state&&!state.active&&<div className="presets"><label>Worker pairing key <input ref={key} type="password" autoComplete="off"/></label>
+      <button className="btn" disabled={busy} onClick={()=>send('link',{key:key.current.value.trim()})}>Pair worker</button></div>}
+    {state?.active&&<>
+      <strong>{state.worker||'File transfer session'} · {Math.ceil(state.remaining/60)} min left</strong>
+      {state.worker==='ready'&&state.online&&<div className="presets">
+        <select aria-label="SQS search" value={preset} onChange={e=>choose(e.target.value)}>
+          <option value="short">Test · 2 candidates · 2,000 steps each</option>
+          <option value="standard">Full · 12 candidates · 50,000 steps each</option>
+        </select><button disabled={busy} className="btn btn-primary" onClick={()=>send('sqs',{preset})}>Run ICET on Turing</button></div>}
+      {state.worker&&!state.online&&!['complete','failed'].includes(state.worker)&&<p>Waiting for a worker heartbeat.</p>}
+      {state.worker&&state.names.map(n=><Incoming key={n} name={n} revision={state.revision}/>)}
+      <button className="btn" disabled={busy} onClick={()=>{if(window.confirm('Clear session files? This does not cancel running Slurm work.'))send('pair',{stop:true});}}>Clear Turing session</button>
+    </>}
+  </section>;
+}
+
 function ClusterLibrary(){
   const [queue,setQueue]=useState(null),[sync,setSync]=useState(null);
   const [job,choose]=useState(''),[listing,setListing]=useState(null),[error,warn]=useState('');
@@ -253,7 +293,7 @@ function ClusterLibrary(){
   return <section className="card inset stack">
     <div className="section-head"><h2>Turing outputs</h2><a href="#/jobs">Job queue</a></div>
     {error&&<p role="alert">{error}</p>}
-    {sync?.names?.length>0&&<details open><summary>Session files · {sync.names.length}</summary>
+    {!sync?.worker&&sync?.names?.length>0&&<details open><summary>Session files · {sync.names.length}</summary>
       {sync.names.map(n=><Incoming key={n} name={n} revision={sync.revision}/>)}</details>}
     {!queue?<p>Checking for results…</p>:!queue.connected?<p>Cluster disconnected. <a href="#/jobs">Connect through the job queue</a> to see your private jobs.</p>:!queue.items.length?<p>No submitted jobs for this account.</p>:<>
       <label>Job <select value={job||queue.items[0].id} onChange={e=>{setListing(null);setPage(0);choose(e.target.value);}}>
@@ -309,7 +349,7 @@ export function Library({ runId }) {
       <div><p className="eyebrow">Workspace</p><h1>Results library</h1>
         <p className="muted">Every run with its status, plots, structures, logs and files.</p></div>
     </header>
-    {!runId&&!trashView&&<><BrowserLab/><ClusterLibrary/><ExampleFolders/><LocalOutputs/></>}
+    {!runId&&!trashView&&<><SolverSession/><BrowserLab/><ClusterLibrary/><ExampleFolders/><LocalOutputs/></>}
     <div className={'library-layout' + (runId ? ' has-detail' : '')}>
       <section className="card run-list-card">
         <div className="library-toolbar">
