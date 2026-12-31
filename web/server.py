@@ -559,6 +559,57 @@ def create_app():
             channels[key] = dict(token=token, expires=monotonic()+3600, files={}, revision=0)
             return {"token": token}
 
+    @app.post("/api/turing/link")
+    def link_worker():
+        token = str((request.get_json() or {}).get("key","")).strip()
+        if not re.fullmatch("[a-f0-9]{48}",token):
+            return {"error":"Enter the active worker pairing key."},400
+        with sync_lock:
+            prune_sync()
+            if session.get("result_channel") in channels:
+                return {"error":"End the current Turing session before pairing a new one."},409
+            if len(channels)>=16 or any(v["token"]==token for v in channels.values()):
+                abort(409)
+            key=session["result_channel"]=secrets.token_hex(24)
+            channels[key]=dict(token=token,expires=monotonic()+3600,files={},revision=0,
+                               worker="waiting",last=0,task=None)
+        return {"paired":True}
+
+    @app.post("/api/turing/sqs")
+    def run_sqs():
+        preset=(request.get_json() or {}).get("preset")
+        if preset not in ("short","standard"):
+            abort(400)
+        with sync_lock:
+            prune_sync()
+            item=channels.get(session.get("result_channel"),{})
+            if item.get("worker")!="ready" or monotonic()-item["last"]>45:
+                return {"error":"No available worker. Check the Turing session."},409
+            item.update(task=preset,worker="queued")
+        return {"accepted":True}
+
+    @app.post("/turing-sqs-worker")
+    def sqs_worker():
+        token=request.headers.get("X-Result-Key","")
+        status=(request.get_json() or {}).get("status")
+        if status not in ("ready","running","complete","failed"):
+            abort(400)
+        with sync_lock:
+            prune_sync()
+            item=next((v for v in channels.values() if "worker" in v and v["token"]==token),None)
+            if not item:
+                return {"paired":False}
+            item["last"]=monotonic()
+            if status=="ready" and item["worker"]=="queued":
+                task=item["task"]
+                item.update(task=None,worker="running")
+                return {"paired":True,"task":task}
+            if item["worker"]=="waiting" and status=="ready":
+                item["worker"]="ready"
+            if item["worker"]=="running" and status in ("complete","failed"):
+                item["worker"]=status
+            return {"paired":True}
+
     @app.post("/turing-output")
     def receive_result():
         token = request.headers.get("X-Result-Key", "")
@@ -595,6 +646,7 @@ def create_app():
             name = request.args.get("name")
             if name is None:
                 return dict(active=True, names=list(item["files"]), revision=item["revision"],
+                            worker=item.get("worker"),online=monotonic()-item.get("last",-100)<45,
                             remaining=int(item["expires"]-monotonic()))
             if name not in item["files"]:
                 abort(404)
