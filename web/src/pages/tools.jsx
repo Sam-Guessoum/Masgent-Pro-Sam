@@ -205,6 +205,67 @@ function contentURL(data,type){
   const bytes=Uint8Array.from(atob(data),c=>c.charCodeAt(0));
   return URL.createObjectURL(new Blob([bytes],{type}));
 }
+const materialLabels={
+  encut:'Plane-wave cutoff (eV)',ediff:'Electronic tolerance (eV)',ediffg:'Force threshold (eV/Å)',sigma:'Smearing width (eV)',
+  kpoint_spacing:'K-point spacing (Å⁻¹)',max_hkl:'Maximum Miller indices',max_inplane_strain:'In-plane strain limit (fraction)',
+  max_area:'Maximum area (Å²)',gaps:'Starting gaps (Å)',registry_grid:'Registry grid',nedos:'DOS points',
+  min_slab_thickness:'Minimum slab thickness (Å)',min_vacuum_size:'Vacuum (Å)',vacuum:'Vacuum (Å)',
+  min_OO_distance_A:'Minimum O–O spacing (Å)',chgdiff:'Charge-density difference',dense_dos:'Dense DOS',
+  max_n:'Maximum coverage count',n_steps:'Monte Carlo steps',height:'Adsorption height (Å)',relax_top_n:'Sites to relax'
+};
+function SetupFields({preset,values,onEdit,disabled}){
+  return <details><summary>Edit workflow settings · {Object.keys(values).length} parameters</summary>
+    <p>Use comma-separated values for grids and lists. The controller checks compatibility with the material before submission.</p>
+    {Array.from(new Set(Object.keys(values).map(k=>k.split('.')[0]))).map(g=><fieldset key={g} disabled={disabled} style={{border:'1px solid #8495ac55',borderRadius:12,marginBlock:10,minWidth:0}}>
+      <legend>{g.replaceAll('_',' ').toUpperCase()}</legend>
+      <div style={{display:'grid',gap:12,gridTemplateColumns:'repeat(auto-fit,minmax(min(210px,100%),1fr))'}}>
+      {Object.entries(values).filter(([k])=>k.startsWith(g+'.')).map(([k,v])=>{
+        const f=k.split('.')[1],orig=preset.values[k],bounds=preset.bounds[k];
+        return <label className="stack" key={k} title={k}>{materialLabels[f]||f.replaceAll('_',' ')}
+          {typeof orig==='boolean'?<input type="checkbox" checked={v} onChange={e=>onEdit(k,e.target.checked)}/>:
+          <input style={{maxWidth:'100%'}} type={Array.isArray(orig)?'text':'number'} min={bounds[0]} max={bounds[1]} step="any" value={String(v)} onChange={e=>onEdit(k,e.target.value)}/>}
+        </label>;
+      })}</div>
+    </fieldset>)}
+  </details>;
+}
+const actions21={start:'Start reviewed workflow',resume:'Resume workflow',migration:'Run migration probes',screen:'Screen adsorption sites',promote:'Promote selected sites',coverage:'Relax coverage series',coverage_static:'Run coverage statics',coverage_analysis:'Analyze coverage',electronic:'Analyze electronic structure',charge:'Submit charge references',charge_analysis:'Analyze charge density',thickness:'Test slab thickness',figures:'Generate available figures',postprocess:'Postprocess charge and DOS'};
+function MaterialsSession({kind,session,refresh,report,onCheck,canCheck}){
+  const key=useRef(null),[existing,setId]=useState(''),[pending,set]=useState(false);
+  const s=session||{},mine=s.kind===kind,ready=s.material&&s.online&&s.worker==='ready';
+  async function send(url,data){
+    set(true);report('');
+    try{await api(url,data);await refresh();}catch(e){report(e.message);}finally{set(false);}
+  }
+  const action=a=>{
+    if(actions21[a]&&!window.confirm(actions21[a]+' for '+s.run+'? This may submit new jobs to your Turing allocation. Check the report and settings before continuing.'))return;
+    send('/material-action',{action:a,run:s.run,approve:true,kind,id:existing.trim()});
+  };
+  return <details open={!!s.material}>
+    <summary>Turing execution · {s.material?s.worker:'pair a materials worker'}</summary>
+    <div className="stack">
+      <p>A private materials worker must be running on Turing. Preflight checks the uploaded inputs without submitting simulations. Review each stage before proceeding. A connection expires after one hour. Keep your run ID to reopen it with a new worker on the same account.</p>
+      {!s.active?<div className="presets"><label>Materials pairing key <input ref={key} type="password" autoComplete="off"/></label>
+        <button disabled={pending} className="btn" onClick={()=>send('/turing/link',{key:key.current.value.trim()})}>Pair materials worker</button></div>:
+        <>{!s.material&&<p>Waiting for a materials worker. Other active sessions must be cleared before pairing.</p>}
+        {s.material&&<><strong>{s.online?'Connected':'Waiting for heartbeat'} · {Math.ceil(s.remaining/60)} min left</strong>
+        <button className="btn" disabled={pending||!ready||!canCheck} onClick={onCheck}>Run Turing preflight</button>
+        <div className="presets"><input aria-label="Previous run ID" placeholder="Previous run ID" value={existing} onChange={e=>setId(e.target.value)}/>
+        <button className="btn" disabled={!ready||pending||!/^[a-f0-9]{24}$/.test(existing.trim())} onClick={()=>action('attach')}>Reopen run</button></div>
+        {s.run&&<p>Active {s.kind} run · <code>{s.run}</code></p>}
+        {mine&&s.run&&<>
+          <p>Actions apply to the active run. Changes to the form require a new preflight.</p>
+          <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:350,overflow:'auto'}}>{s.report||'Waiting for the cluster report…'}</pre>
+          <div className="presets">
+          {['status','collect',...(s.checked&&!s.started?['start']:[]),...(s.started?(kind==='Surface'?['resume','migration','screen','promote','coverage','coverage_static','coverage_analysis','electronic','charge','charge_analysis','thickness','figures']:['resume','postprocess','figures']):[])].map(a=>
+          <button className="btn" key={a} disabled={!ready||pending} onClick={()=>action(a)}>{actions21[a]||(a==='status'?'Check progress':'Retrieve results')}</button>)}</div>
+          <a href="#/results">View returned files in Results library ({s.names?.length||0})</a>
+        </>}</>}
+        <button className="btn" disabled={pending} onClick={()=>{if(window.confirm('Clear temporary files and disconnect? Running Slurm jobs continue.'))send('/turing/pair',{stop:true});}}>Disconnect and clear session</button></>}
+    </div>
+  </details>;
+}
+
 function MaterialPanels({index}){
   const surface=index===4,kind=surface?'Surface':'interface';
   const names=surface?['FeCoCrNi_FCC_111_O','MoNbTaVW_BCC_110_O']:['Al_MgAl2Cu','Al_MgO'];
@@ -217,11 +278,28 @@ function MaterialPanels({index}){
   useEffect(()=>{let live=true;api('/example-figures').then(d=>{if(live)setPictures(d.items.filter(p=>p.module===(surface?6:8)));}).catch(e=>{if(live)fail(e.message);});return ()=>{live=false;};},[surface]);
   useEffect(()=>()=>{if(output){for(const f of output.files)URL.revokeObjectURL(f.url);URL.revokeObjectURL(output.url);}},[output]);
   useEffect(()=>()=>{if(plan)URL.revokeObjectURL(plan.url);},[plan]);
-  async function prepare(){
+  const [preset,loadPreset]=useState(null),[values,update]=useState({}),[mag,setMag]=useState('auto'),[cell,setCell]=useState('');
+  const [session,setSession]=useState(null);
+  function reset(p){
+    update(p.values);change(p.defaultAds);setMag('auto');setCell('');review(null);error('');
+  }
+  async function refresh(){setSession(await api('/turing/results'));}
+  useEffect(()=>{
+    let active=true;
+    api('/material-defaults/'+kind).then(p=>{if(active){loadPreset(p);reset(p);}}).catch(e=>error(e.message));
+    const poll=()=>refresh().catch(()=>setSession(null));poll();
+    const timer=setInterval(poll,8000);return ()=>{active=false;clearInterval(timer);};
+  },[kind]);
+  async function prepare(preflight=false){
     wait(true);error('');review(null);
     try{
       const inputs=await Promise.all(roles.map(async r=>({filename:files[r].name,upload:await encodeFile(files[r])})));
-      const d=await api('/material-review/'+kind,{inputs,adsorbate:ads});
+      const parse=(v,k)=>{if(String(v).trim()===''||!Number.isFinite(Number(v)))throw Error('Check '+k);return Number(v);};
+      const list=(v,k)=>String(v).split(',').map(x=>parse(x,k));
+      const settings=Object.fromEntries(Object.entries(values).map(([k,v])=>[k,typeof v==='boolean'?v:Array.isArray(preset.values[k])?list(v,k):parse(v,k)]));
+      if(preflight&&session?.run&&!window.confirm('Start a new review and clear session copies? Save the previous run ID first.'))return;
+      const d=await api('/material-review/'+kind,{inputs,adsorbate:ads,settings,magnet:mag,cell:cell.trim()?list(cell,'facet and repeats'):null,preflight});
+      if(preflight)await refresh();
       review({...d.plan,url:contentURL(d.archive,'application/zip')});
     }catch(e){error(e.message);}finally{wait(false);}
   }
@@ -251,10 +329,21 @@ function MaterialPanels({index}){
       <h3>{surface?'Review a bulk structure':'Review two interface structures'}</h3>
       <p>Choose ordered POSCAR or CIF files with up to 128 sites each. Review prepares normalized inputs. Full simulations require cluster validation and approval.</p>
       {roles.map(role=><label key={role}>{role} structure <input type="file" disabled={busy} onChange={e=>{pick({...files,[role]:e.target.files[0]});review(null);}}/></label>)}
-      {surface&&<label>Adsorbate <select disabled={busy} value={ads} onChange={e=>{change(e.target.value);review(null);}}>{'O_ox O H O2 OH OOH H2O CO CO2 COOH CHO N NH NH2 NH3 S SH SO2'.split(' ').map(a=><option key={a}>{a}</option>)}</select></label>}
-      <button className="btn" disabled={busy||roles.some(r=>!files[r])} onClick={prepare}>Prepare structure review</button>
+      {preset&&<>
+        <p>Workflow defaults · {preset.version.slice(0,7)} · Scientific settings can be changed below. Resource limits and licensed potential paths are managed on Turing.</p>
+        {surface&&<>
+          <label>Adsorbate <select disabled={busy} value={ads} onChange={e=>{change(e.target.value);review(null);}}>{preset.adsorbates.map(a=><option key={a}>{a}</option>)}</select></label>
+          <label>Facet and repeats (optional) <input value={cell} disabled={busy} placeholder="h,k,l,n1,n2,n3" onChange={e=>{setCell(e.target.value);review(null);}}/></label>
+          <small>Leave blank for the controller’s cell selection. The native slab builder supports FCC, BCC and HCP. Verify site types for nonstandard facets.</small></>}
+        <label>Magnetic order <select disabled={busy} value={mag} onChange={e=>{setMag(e.target.value);review(null);}}>
+          <option value="auto">Automatic check</option><option value="fm">Ferromagnetic</option><option value="afm">Antiferromagnetic</option><option value="nm">Nonmagnetic</option></select></label>
+        <SetupFields preset={preset} values={values} disabled={busy} onEdit={(k,v)=>{update({...values,[k]:v});review(null);}}/>
+        <div className="presets"><button className="btn" disabled={busy} onClick={()=>reset(preset)}>Reset workflow defaults</button>
+        <button className="btn btn-primary" disabled={busy||roles.some(r=>!files[r])} onClick={()=>prepare()}>Prepare structure review</button></div>
+      </>}
+      <MaterialsSession kind={kind} session={session} refresh={refresh} report={error} onCheck={()=>prepare(true)} canCheck={!!preset&&!busy&&roles.every(r=>files[r])}/>
       {plan&&<><strong>{plan.status}</strong>{plan.structures.map(s=><p key={s.role}>{s.role} · {s.formula} · {s.sites} sites · {s.volume} Å³</p>)}
-        <p>{plan.stages.join(' → ')}</p><a href={plan.url} download={kind+'-inputs.zip'}>Download reviewed structures and plan</a></>}
+        <details><summary>Reviewed settings</summary><pre style={{overflow:"auto"}}>{JSON.stringify({settings:plan.settings,cell:plan.cell,adsorbate:plan.adsorbate},null,2)}</pre></details><p>{plan.stages.join(' → ')}</p><a href={plan.url} download={kind+'-inputs.zip'}>Download reviewed structures and plan</a></>}
       {message&&<p role="alert">{message}</p>}
     </section>
     <section className="card inset stack">
