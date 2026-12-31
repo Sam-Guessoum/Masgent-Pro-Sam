@@ -483,7 +483,7 @@ def create_app():
         response.headers["X-Content-Type-Options"] = "nosniff"
         # A route may set a stricter policy (cluster result files are served sandboxed).
         response.headers.setdefault("Content-Security-Policy",
-                                    "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+                                    "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         return response
 
     lifetime = app.config["PERMANENT_SESSION_LIFETIME"]
