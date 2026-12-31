@@ -647,7 +647,7 @@ def create_app():
             name = request.args.get("name")
             if name is None:
                 return dict(active=True, names=list(item["files"]), revision=item["revision"],
-                            material=item.get('material',False),kind=item.get('kind'),run=item.get('run'),report=item.get('report',''),
+                            material=item.get('material',False),native=item.get('native',False),draft=item.get('draft'),kind=item.get('kind'),run=item.get('run'),report=item.get('report',''),
                             checked=item.get('checked',False),started=item.get('started',False),
                             worker=item.get("worker"),online=monotonic()-item.get("last",-100)<45,
                             remaining=int(item["expires"]-monotonic()))
@@ -810,7 +810,47 @@ def create_app():
         except (requests.RequestException,ValueError):
             return {"error":"Cannot load the workflow defaults."},503
 
-    stage_options={
+    # Only drafts created in this signed browser session can enter its worker.
+    @app.after_request
+    def remember_cluster_draft(response):
+        if response.status_code == 201 and request.path in ('/api/cluster/aimd/jobs','/api/cluster/neb/jobs'):
+            session['worker_drafts'] = (session.get('worker_drafts', []) + [response.get_json()['id']])[-12:]
+        return response
+
+    @app.post('/api/worker-draft')
+    def worker_draft():
+        from cluster import JobStore
+        data=request.get_json()
+        jid=data.get('id')
+        if not isinstance(jid,str) or jid not in session.get('worker_drafts',[]):
+            return {'error':'Create a new draft in this signed-in browser before pairing it.'},403
+        draft=JobStore(storage.root).get(jid)
+        if not draft or draft['status']!='draft':
+            return {'error':'Only an unsubmitted draft can be prepared.'},409
+        kind=draft['workflow']
+        if kind not in ('aimd','neb'):abort(400)
+        summary=draft['summary']
+        if summary.get('potcar_root') or summary.get('vasp_module')!='vasp/6.2.1_yzhong/intel':
+            return {'error':'Use the default WPI VASP module and leave the potential folder blank.'},400
+        preview=summary['preview']
+        fields=('CONTCAR','KPOINTS','workflow_config.json') if kind=='aimd' else ('POSCAR_ini','POSCAR_fin','POSCAR_bulk','neb_config.json')
+        payload={k:preview[k] for k in fields if k in preview}
+        if sum(map(len,payload.values()))>600000:abort(413)
+        with sync_lock:
+            prune_sync()
+            c=channels.get(session.get('result_channel'),{})
+            if not c.get('native') or not c.get('material') or c['worker']!='ready' or monotonic()-c['last']>45:
+                return {'error':'Pair an updated AIMD/NEB worker first.'},409
+            if c['files'] and not data.get('replace'):
+                return {'error':'Download session files before switching runs.'},409
+            run=secrets.token_hex(12)
+            task=dict(action='preflight',kind=kind,run=run,inputs=payload,resources=summary['resources'],
+                      labels=dict(zip(summary['elements'],summary['potcars'])),draft=jid)
+            c.update(kind=kind,run=run,task=task,worker='queued',checked=False,started=False,
+                     revision=c['revision']+1,files={},report='',draft=jid)
+            return {'run':run}
+
+    stage_options={'aimd':[], 'neb':[],
         'Surface':'migration screen promote coverage coverage_static coverage_analysis electronic charge charge_analysis thickness figures'.split(),
         'interface':['postprocess','figures']}
     @app.post('/api/material-action')
@@ -823,9 +863,13 @@ def create_app():
                 return {"error":"Pair an available materials worker first."},409
             action=req.get('action')
             kind=c.get('kind')
+            if req.get('kind') in ('aimd','neb') and not c.get('native'):abort(409)
             if action=='attach':
+                if req.get('kind') in ('aimd','neb') and c.get('files') and not req.get('replace'):abort(409)
+                c.update(draft=None,report='')
                 if not re.fullmatch(r'[a-f0-9]{24}',str(req.get('id',''))) or req.get('kind') not in stage_options:abort(400)
                 c.update(kind=req['kind'],run=req['id'],checked=False,started=False,files={},revision=c['revision']+1)
+            elif req.get('kind')!=kind or req.get('run')!=c.get('run'):abort(409)
             elif action not in ['status','collect']:
                 if not kind or action not in ['start','resume']+stage_options[kind] or req.get('run')!=c.get('run') or req.get('approve') is not True:abort(409)
                 if action=='start':
@@ -846,7 +890,7 @@ def create_app():
             if not c:return {"paired":False}
             if not c.get('material'):
                 if c['worker']!='waiting':abort(409)
-                c.update(material=True,worker='ready')
+                c.update(material=True,worker='ready',native=body.get('native')==1)
             c['last']=monotonic()
             if body.get('done') and c['worker']=='running' and c.get('run')==body.get('run'):
                 c.update(worker='ready',report=str(body.get('report',''))[-12000:],
