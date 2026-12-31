@@ -9,6 +9,200 @@ import { prefillTool } from './tools.jsx';
 
 import { FileResult, RunGallery, Incoming } from './dashboard.jsx';
 
+import { modules as labModules } from './dashboard.jsx';
+
+const scan=(n,a,b,fn)=>Array.from({length:n},(_,i)=>{
+  const x=a+(b-a)*i/(n-1);
+  return [x,fn(x)];
+});
+const experiments=[
+  ['Classical oscillator','Velocity Verlet for one harmonic mode starting at rest. This tests classical motion only, without electronic forces.','Frequency (THz)|Amplitude (Å)',[5,.2],'Time_fs,Displacement_A',(f,a)=>{
+    const w=2*Math.PI*f/1000;
+    let x=a,v=0;
+    return scan(301,0,300,i=>{
+      if(i){v-=w*w*x/2;x+=v;v-=w*w*x/2;}
+      return x;
+    });
+  }],
+  ['Tight-binding band','One orbital per site in a 1D chain. The band is sampled across the Brillouin zone and broadened with a Gaussian for the density of states.','Hopping (eV)|Gaussian width (eV)',[1,.12],'ka_rad,Energy_eV',t=>scan(301,-Math.PI,Math.PI,k=>-2*t*Math.cos(k))],
+  ['Energy and volume','Quadratic expansion around equilibrium at zero temperature.','Equilibrium volume (Å³)|Bulk modulus (GPa)|Minimum energy (eV)',[16,120,-5],'Volume_A3,Energy_eV',(v,b,e)=>scan(41,.9*v,1.1*v,x=>e+b*(x-v)**2/(320.4353268*v))],
+  ['Charged defect','Formation energy varies linearly with Fermi level for a fixed charge state.','Energy at VBM (eV)|Charge (integer)|Band gap (eV)',[1.7,-1,2],'Fermi_level_eV,Formation_eV',(e,q,g)=>scan(41,0,g,x=>e+q*x)],
+  ['Reaction free energy','ΔG = ΔH − TΔS with temperature-independent enthalpy and entropy.','ΔH (kJ/mol)|ΔS (J/mol/K)',[-95,-82],'Temperature_K,Reaction_kJ_mol',(h,s)=>scan(61,300,1500,t=>h-t*s/1000)],
+  ['Binary alloy pair search','Seeded random arrangements on a periodic 100-site ring. Compare nearest-neighbor correlations with the ideal random alloy target. Lower error is better.','Species A (%)|Random seed',[35,17],'Candidate,Absolute_pair_error',(n,seed)=>scan(100,1,100,()=>{
+    const spins=Array.from({length:100},(_,i)=>i<n?1:-1);
+    for(let i=99;i>0;i--){
+      seed=(Math.imul(1664525,seed)+1013904223)>>>0;
+      const j=Math.floor((i+1)*seed/4294967296);
+      [spins[i],spins[j]]=[spins[j],spins[i]];
+    }
+    return Math.abs(spins.reduce((s,v,i)=>s+v*spins[(i+1)%100],0)/100-(2*n/100-1)**2);
+  })],
+  ['Surface coverage','Langmuir adsorption on independent, identical surface sites at fixed temperature.','Equilibrium constant (1/bar)|Maximum pressure (bar)',[2,5],'Pressure_bar,Coverage',(k,p)=>scan(61,0,p,x=>k*x/(1+k*x))],
+  ['Insertion voltage','Ideal lattice gas with a one-electron transfer. The Nernst term describes mixing between occupied and empty sites.','Midpoint voltage (V)|Temperature (K)',[3.7,298],'Site_fraction,Voltage_V',(v,t)=>scan(99,.01,.99,x=>v+8.617333262e-5*t*Math.log((1-x)/x))],
+  ['Interface separation','Exponential cohesive law. Separation work approaches the supplied adhesion energy at large distances.','Adhesion (J/m²)|Characteristic length (Å)',[2,.6],'Gap_A,Work_J_m2',(w,l)=>scan(81,0,8*l,x=>w*(1-(1+x/l)*Math.exp(-x/l)))],
+  ['Migration path','Symmetric double-well profile with a specified barrier. This visualizes the assumed path without optimizing an NEB trajectory.','Barrier (eV)|Hop length (Å)',[.4,2.8],'Distance_A,Relative_energy_eV',(e,l)=>scan(81,0,l,x=>16*e*(x/l)**2*(1-x/l)**2)]
+];
+function computeLab(i,values){
+  const [, ,labels,,header,fn]=experiments[i];
+  const nums=values.map(Number);
+  if(values.some((v,j)=>String(v).trim()===''||!Number.isFinite(nums[j])||Math.abs(nums[j])>1e6))throw Error('Enter finite numbers within ±1,000,000.');
+  const [a,b,c]=nums;
+  if([0,1,2,6,8,9].includes(i)&&(a<1e-6||b<1e-6)||i===7&&b<=0||i===3&&(!(c>0)||!Number.isInteger(b)))throw Error('Check positive scales, temperatures and gaps. Charge must be an integer.');
+  if(i===0&&a>100)throw Error('Use a frequency up to 100 THz for the 1 fs step.');
+  if(i===1&&(b<a/30||b>5*a))throw Error('Use a width from 1/30 to 5 times the hopping energy.');
+  if(i===5&&(!Number.isInteger(a)||a<1||a>99||!Number.isInteger(b)))throw Error('Use an integer percentage from 1 to 99 and an integer seed.');
+  const rows=fn(...nums);
+  const files=[[header,rows]];
+  if(i===1){
+    const range=2*a+4*b;
+    const band=rows.slice(0,-1);
+    files.push(['Energy_eV,DOS_per_eV',scan(401,-range,range,x=>band.reduce((s,[,e])=>s+Math.exp(-.5*((x-e)/b)**2),0)/(band.length*b*Math.sqrt(2*Math.PI)))]);
+  }
+  return {params:labels.split('|').map((s,j)=>s+' = '+nums[j]).join(' · '),
+    files:files.map(([h,r],j)=>new File([h+'\n'+r.map(pair=>pair.map(v=>Number(v.toPrecision(10))).join(',')).join('\n')+'\n'],'browser-'+(i+1)+(j?'-DOS':'')+'.csv',{type:'text/csv'}))};
+}
+const labKey='masgent-browser-lab-v1';
+function BrowserLab(){
+  const root=React.useRef(null);
+  const [inputs,edit]=useState(()=>experiments.map(m=>m[3].map(String)));
+  const [saved,save]=useState(()=>{try{return JSON.parse(sessionStorage.getItem(labKey))||{};}catch{return {};}});
+  const [error,warn]=useState('');
+  const [filter,show]=useState('all');
+  const [rev,bump]=useState(0);
+  const outputs=useMemo(()=>Object.entries(saved).map(([k,v])=>[+k,computeLab(+k,v)]),[saved]);
+  function run(which){
+    try{
+      const next=which==='clear'?{}:{...saved};
+      for(let i=0;i<10;i++)if(which==='all'||which===i){
+        try{computeLab(i,inputs[i]);}catch(e){throw Error(labModules[i].title+' · '+e.message);}
+        next[i]=inputs[i];
+      }
+      save(next);bump(x=>x+1);show(which==='clear'?'all':which);warn('');
+      try{sessionStorage.setItem(labKey,JSON.stringify(next));}catch{warn('Tab storage unavailable. Download results before navigating away.');}
+    }catch(e){warn(e.message);}
+  }
+  return <section ref={root} className="card inset stack">
+    <p className="eyebrow">Browser calculations</p>
+    <h2>Generate module plots</h2>
+    <p>Explore simplified models with editable inputs. These calculations run in this tab without VASP or Turing. Each model uses its own parameters. Results stay in this tab until cleared or closed.</p>
+    <div className="presets"><button className="btn btn-primary" onClick={()=>run('all')}>Generate all 10 plots</button>
+      <button className="btn" onClick={()=>edit(experiments.map(m=>m[3].map(String)))}>Reset inputs</button>
+      {!!outputs.length&&<button className="btn" onClick={()=>run('clear')}>Clear browser results</button>}</div>
+    <details><summary>Edit inputs or run one module</summary>
+      {experiments.map(([title,desc,labels],i)=><section className="stack inset" key={title}>
+        <strong>{i+1} · {labModules[i].title}</strong><p>{desc}</p>
+        <div className="presets">{labels.split('|').map((label,j)=><label key={j}>{label} <input style={{width:105}} type="number" step="any" value={inputs[i][j]} onChange={e=>edit(inputs.map((r,k)=>k!==i?r:r.map((v,l)=>l===j?e.target.value:v)))}/></label>)}
+        <button className="btn" onClick={()=>run(i)}>Run {title}</button></div>
+      </section>)}
+    </details>
+    {error&&<p role="alert">{error}</p>}
+    {!!outputs.length&&<><div className="section-head"><strong>{outputs.length} of 10 modules generated</strong>
+      <button className="btn" onClick={()=>downloadLab(outputs.filter(([i])=>filter==='all'||filter===i),root.current).catch(e=>warn(e.message))}>Download visible results (ZIP)</button>
+      <select aria-label="Show browser results" value={filter} onChange={e=>show(e.target.value==='all'?'all':+e.target.value)}><option value="all">All generated modules</option>{outputs.map(([i])=><option value={i} key={i}>{labModules[i].title}</option>)}</select></div>
+      {outputs.filter(([i])=>filter==='all'||filter===i).map(([i,o])=><article data-result={i} className="stack" key={i+'-'+rev}>
+        <p className="eyebrow">{i+1} · {labModules[i].title}</p><h3>{experiments[i][0]}</h3>
+        <p>{experiments[i][1]}</p><strong>{o.params}</strong>
+        {o.files.map(f=><FileResult key={f.name} file={f}/>)}
+      </article>)}</>}
+  </section>;
+}
+
+function packLab(entries){
+  const bytes=new TextEncoder(),parts=[],index=[];
+  let offset=0;
+  for(const [path,text] of entries){
+    const name=bytes.encode(path),data=bytes.encode(text);
+    let crc=-1;
+    for(const byte of data){
+      crc^=byte;
+      for(let bit=0;bit<8;bit++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);
+    }
+    const header=new Uint8Array(30),v=new DataView(header.buffer);
+    v.setUint32(0,0x04034b50,true);v.setUint16(4,20,true);v.setUint16(6,2048,true);
+    v.setUint16(12,33,true);v.setUint32(14,~crc,true);
+    for(const i of [18,22])v.setUint32(i,data.length,true);
+    v.setUint16(26,name.length,true);
+    parts.push(header,name,data);
+    const meta=new Uint8Array(46),m=new DataView(meta.buffer);
+    m.setUint32(0,0x02014b50,true);m.setUint16(4,20,true);
+    meta.set(header.slice(4),6);m.setUint32(42,offset,true);
+    index.push(meta,name);offset+=30+name.length+data.length;
+  }
+  const end=new Uint8Array(22),e=new DataView(end.buffer);
+  e.setUint32(0,0x06054b50,true);
+  for(const i of [8,10])e.setUint16(i,entries.length,true);
+  e.setUint32(12,index.reduce((n,x)=>n+x.length,0),true);e.setUint32(16,offset,true);
+  return new Blob([...parts,...index,end],{type:'application/zip'});
+}
+async function downloadLab(outputs,root){
+  const entries=[];
+  for(const [i,o] of outputs){
+    const dir=(i+1)+'-'+labModules[i].title.replace(/[^a-zA-Z0-9]+/g,'-')+'/';
+    entries.push([dir+'method.txt',['Browser model',experiments[i][0],experiments[i][1],o.params].join('\n')]);
+    const charts=root.querySelectorAll('[data-result="'+i+'"] svg[role="img"]');
+    for(const [j,f] of o.files.entries()){
+      if(!charts[j])throw Error('Wait for the plots to finish loading and try again.');
+      entries.push([dir+f.name,await f.text()],[dir+f.name.replace('.csv','.svg'),charts[j].outerHTML]);
+    }
+  }
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(packLab(entries));a.download='MASGent-browser-results.zip';a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+}
+function ExampleFolders(){
+  const [items,set]=useState([]),[err,warn]=useState(''),[mod,choose]=useState(0),[folder,open]=useState(''),[attempt,retry]=useState(0);
+  useEffect(()=>{
+    let active=true;
+    api('/example-figures').then(d=>{if(active)set(d.items);}).catch(e=>{if(active)warn(e.message);});
+    return ()=>{active=false;};
+  },[attempt]);
+  const files=items.filter(f=>f.module===mod);
+  const parent=f=>f.path.includes('/')?f.path.slice(0,f.path.lastIndexOf('/')):'Overview';
+  const folders=[...new Set(files.map(parent))];
+  const current=folder||folders[0];
+  return <section className="card inset stack">
+    <h2>Example figures by folder</h2>
+    <p>Original reference outputs · {items.length||'Loading'} figures across ten modules. Select a folder to inspect its plots and animations.</p>
+    {err&&<p role="alert">{err} <button onClick={()=>{warn('');retry(attempt+1);}}>Retry</button></p>}
+    <div className="presets"><label>Module <select value={mod} onChange={e=>{choose(+e.target.value);open('');}}>
+      {labModules.map((m,i)=><option key={i} value={i}>{m.title} ({items.filter(x=>x.module===i).length})</option>)}</select></label>
+      <label>Folder <select style={{maxWidth:'min(75vw,440px)'}} value={current||''} onChange={e=>open(e.target.value)}>
+      {folders.map(f=><option key={f} value={f}>{f}</option>)}</select></label></div>
+    <div style={{display:'grid',gap:16,gridTemplateColumns:'repeat(auto-fit,minmax(min(350px,100%),1fr))'}}>
+      {files.filter(f=>parent(f)===current).map(f=>{
+        const src='./api/example-figures/'+f.id,name=f.path.split('/').pop();
+        return <figure key={f.id} style={{margin:0,overflowWrap:'anywhere'}}><figcaption>{name}</figcaption>
+          <a href={src} target="_blank" rel="noreferrer"><img src={src} loading="lazy" width="100%" alt={name}/></a>
+          <a href={src} download={name}>Download figure</a></figure>;
+      })}
+    </div>
+  </section>;
+}
+function LocalOutputs(){
+  const [files,set]=useState([]),[index,choose]=useState(0),[batch,bump]=useState(0),[url,link]=useState('');
+  const file=files[index],path=f=>f.webkitRelativePath||f.name;
+  useEffect(()=>{
+    if(!file)return;
+    const src=URL.createObjectURL(file);link(src);return ()=>URL.revokeObjectURL(src);
+  },[file]);
+  const load=e=>{
+    const safe=Array.from(e.target.files).filter(f=>!/(POTCAR|WAVECAR|CHGCAR|(^|\/)\.)/i.test(path(f))).sort((a,b)=>path(a).localeCompare(path(b)));
+    set(safe);choose(0);bump(n=>n+1);e.target.value='';
+  };
+  return <section className="card inset stack">
+    <h2>Open your output folder</h2>
+    <p>Select an extracted folder to browse nested files locally. No upload is required. Large files and unrecognized formats are available for download only.</p>
+    <label>Choose folder <input type="file" webkitdirectory="" multiple onChange={load}/></label>
+    {file&&<>
+      <label>{files.length} files <select style={{maxWidth:'100%'}} value={index} onChange={e=>choose(+e.target.value)}>
+        {files.map((f,i)=><option key={i} value={i}>{path(f)}</option>)}</select></label>
+      {file.size<=10000000&&(/\.(png|webp|jpe?g|csv|tsv|json|txt|log|out|dat|vasp|poscar)$/i.test(file.name)||/^(OSZICAR|POSCAR|CONTCAR|INCAR|KPOINTS)$/i.test(file.name))?
+        <FileResult key={batch+'-'+index} file={file}/>:
+        <>{file.size<=10000000&&/\.(gif|svg)$/i.test(file.name)&&<img src={url} width="100%" alt={file.name}/>}<a download={file.name} href={url}>Download {file.name}</a></>}
+    </>}
+  </section>;
+}
+
 function ClusterOutput({base,row}){
   const [file,set]=useState(null),[error,warn]=useState('');
   const url='/api'+base+'/file?path='+encodeURIComponent(row.path);
@@ -115,7 +309,7 @@ export function Library({ runId }) {
       <div><p className="eyebrow">Workspace</p><h1>Results library</h1>
         <p className="muted">Every run with its status, plots, structures, logs and files.</p></div>
     </header>
-    {!runId&&!trashView&&<ClusterLibrary/>}
+    {!runId&&!trashView&&<><BrowserLab/><ClusterLibrary/><ExampleFolders/><LocalOutputs/></>}
     <div className={'library-layout' + (runId ? ' has-detail' : '')}>
       <section className="card run-list-card">
         <div className="library-toolbar">
