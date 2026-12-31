@@ -671,6 +671,55 @@ def create_app():
     def q_examples_enabled():
         return os.environ.get("MASGENT_Q_EXAMPLES_AUTHORIZED", "1") == "1" and bool(os.environ.get("MASGENT_Q_INFINITE_TOKEN"))
 
+    # Only published example visuals are served. Never proxy arbitrary repository paths.
+    from functools import lru_cache
+    figure_rev = "e1ae9be56aa73e4e1ceb4c60d5628cdbe0cd9882"
+    figure_modules = ("AIMD","DOS_Band","EOS_temperature","Point_defect","Reaction_stability",
+                      "SQS","Surface","Voltage_battery","interface","neb")
+    figure_root = "https://api.github.com/repos/Songgy25/Q_Infinite/"
+
+    def figure_fetch(endpoint, accept):
+        res = requests.get(figure_root + endpoint, timeout=18, allow_redirects=False,
+                           headers={"Authorization":"Bearer "+os.environ["MASGENT_Q_INFINITE_TOKEN"],
+                                    "Accept":accept})
+        if res.status_code != 200:
+            raise ValueError()
+        return res
+
+    @lru_cache(maxsize=1)
+    def figure_index():
+        tree = figure_fetch("git/trees/"+figure_rev+"?recursive=1","application/vnd.github+json").json()
+        if tree.get("truncated"):
+            raise ValueError()
+        return [(figure_modules.index(p.split("/")[0]),p,obj["sha"])
+                for obj in tree["tree"] if obj["type"]=="blob" and obj["size"]<=3000000
+                and (p:=obj["path"]).split("/")[0] in figure_modules
+                and p.endswith((".png",".gif",".svg")) and not p.endswith("/workflow.png")]
+
+    @lru_cache(maxsize=12)
+    def figure_content(sha):
+        return figure_fetch("git/blobs/"+sha,"application/vnd.github.raw+json").content
+
+    @app.get("/api/example-figures")
+    @app.get("/api/example-figures/<int:number>")
+    def example_figures(number=None):
+        if not q_examples_enabled():
+            return {"error":"Example access is disabled."},503
+        try:
+            figures=figure_index()
+            if number is None:
+                return {"items":[dict(id=i,module=m,path=p.split("/",1)[1]) for i,(m,p,_) in enumerate(figures)]}
+            if number>=len(figures):
+                abort(404)
+            _,path,sha=figures[number]
+            data=figure_content(sha)
+            mime={".png":"image/png",".gif":"image/gif",".svg":"image/svg+xml"}[Path(path).suffix]
+            return app.response_class(data,mimetype=mime,headers={
+                "Content-Security-Policy":"sandbox; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+                "Cross-Origin-Resource-Policy":"same-origin"})
+        except (requests.RequestException,KeyError,ValueError):
+            return {"error":"Could not retrieve the example. Retry later."},502
+
     @app.get("/api/q-results/<int:index>/<int:item>")
     def q_results(index, item):
         from flask import Response
