@@ -103,6 +103,41 @@ function nebFacts(job) {
   ];
 }
 
+function PairedJob({job}) {
+  const [s,set]=useState({}), [error,warn]=useState(''), [busy,wait]=useState(false);
+  const key=React.useRef(null), previous=React.useRef(null);
+  const refresh=()=>api('/turing/results').then(set).catch(e=>warn(e.message));
+  useEffect(()=>{refresh();const timer=setInterval(refresh,6000);return ()=>clearInterval(timer)},[]);
+  const kind=job.workflow||'aimd', ready=s.native&&s.online&&s.worker==='ready', mine=s.kind===kind&&s.run;
+  async function send(action){
+    const switching=['preflight','attach'].includes(action);
+    if(switching&&s.run&&!window.confirm('Switch from '+s.run+'? Save the ID and download any temporary files first. Running jobs continue.'))return;
+    if(action==='start'&&!window.confirm('Submit reviewed run '+s.run+' to Slurm using your paired Turing account?'))return;
+    wait(true);warn('');
+    try{
+      if(action==='pair'){await api('/turing/link',{key:key.current.value.trim()});if(key.current)key.current.value=''}
+      else if(action==='preflight')await api('/worker-draft',{id:job.id,replace:!!s.names?.length});
+      else await api('/material-action',{kind,action,run:s.run,approve:true,replace:!!s.names?.length,id:previous.current.value.trim()});
+      await refresh();
+    }catch(e){warn(e.message)}finally{wait(false)}
+  }
+  const btn=(a,title,enabled=ready)=><button type="button" className="btn" disabled={busy||!enabled} onClick={()=>send(a)}>{title}</button>;
+  return <section className="card inset stack"><h3>Turing · paired worker</h3>
+    <p>Use your own WPI worker and allocation. The worker uses its installed workflow, VASP module, potential library and private run folder. Custom shell commands, accounts, MACE paths and SSH folder settings are excluded.</p>
+    {!s.active?<><label>Materials pairing key <input type="password" autoComplete="off" ref={key}/></label>{btn('pair','Pair my worker',true)}</>:
+      <p>{s.native?(s.online?s.worker:'Waiting for heartbeat'):'Waiting for a worker with AIMD and NEB support'} · {Math.ceil(s.remaining/60)} min left</p>}
+    {s.active&&<><p>Keep your run ID to reopen results with a new worker on the same account. Use only one submission method per draft.</p>
+      {s.run&&<p>Active {s.kind} run · <code>{s.run}</code></p>}
+      <div className="presets">{btn('preflight','Check draft on Turing')}<input ref={previous} placeholder="Previous run ID" aria-label="Previous run ID"/>{btn('attach','Reopen run')}</div>
+      {mine&&<><strong>{s.draft===job.id?'Current draft':'Separate run · actions below apply to the displayed run ID'}</strong>
+      <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{s.report||'Waiting for worker…'}</pre>
+      <div className="presets">{s.checked&&!s.started&&s.draft===job.id&&btn('start','Submit reviewed run')}{btn('status','Check progress')}{btn('collect','Retrieve results')}</div>
+      {(s.names||[]).map(n=><a key={n} href={'./api/turing/results?name='+encodeURIComponent(n)} download={n}>Download {n}</a>)}
+      <a href="#/results">View returned files in Results library</a></>}</>}
+    {error&&<p role="alert">{error}</p>}
+  </section>
+}
+
 export function JobReview({ job, setJob, cluster, setCluster, onFinished, back, backLabel, onDeleted }) {
   const { reportError } = useWorkspace();
   const toast = useToast();
@@ -206,6 +241,7 @@ export function JobReview({ job, setJob, cluster, setCluster, onFinished, back, 
       {file?.startsWith('INCAR') && neb && <small className="field-hint">Preview. KPAR and NCORE are chosen on the cluster from the k-point mesh and the task count{summary.charge_state ? ', and NELECT is added there from the POTCAR' : ''}.</small>}
     </div>
 
+    {job.status === "draft" && <PairedJob key={job.id} job={job} />}
     {sendable && cluster && <section className="card inset stack">
       {cluster.connected ? <div className="aimd-review-head">
         <p>Connected to <strong>{cluster.host}</strong> as {cluster.username}.</p>
