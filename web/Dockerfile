@@ -29,7 +29,8 @@ COPY streamlit_app/assets/neb ./streamlit_app/assets/neb
 COPY streamlit_app/assets/ml ./streamlit_app/assets/ml
 # Q_Infinite is not copied in: the server downloads it from its private repository at run time
 # (set MASGENT_Q_INFINITE_TOKEN; see web/README.md).
-COPY web/server.py web/catalog_merge.py web/cluster.py web/cluster_neb.py web/cluster_env.py web/cluster_queue.py web/q_infinite.py ./web/
+COPY streamlit_app/assets/examples/dos_band_Si ./streamlit_app/assets/examples/dos_band_Si
+COPY web/ai_keys.py web/server.py web/catalog_merge.py web/cluster.py web/cluster_neb.py web/cluster_env.py web/cluster_queue.py web/q_infinite.py ./web/
 COPY --from=frontend /frontend/dist ./web/dist
 USER masgent
 EXPOSE 8080
