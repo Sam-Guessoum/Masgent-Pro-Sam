@@ -583,7 +583,7 @@ def create_app():
         with sync_lock:
             prune_sync()
             item=channels.get(session.get("result_channel"),{})
-            if item.get("worker")!="ready" or monotonic()-item["last"]>45:
+            if item.get("material") or item.get("worker")!="ready" or monotonic()-item["last"]>45:
                 return {"error":"No available worker. Check the Turing session."},409
             item.update(task=preset,worker="queued")
         return {"accepted":True}
@@ -597,7 +597,7 @@ def create_app():
         with sync_lock:
             prune_sync()
             item=next((v for v in channels.values() if "worker" in v and v["token"]==token),None)
-            if not item:
+            if not item or item.get("material"):
                 return {"paired":False}
             item["last"]=monotonic()
             if status=="ready" and item["worker"]=="queued":
@@ -627,7 +627,7 @@ def create_app():
             abort(400)
         with sync_lock:
             files = item["files"]
-            if (len(files) >= 25 and name not in files) or len(data)>10000000 or sum(
+            if (len(files) >= (120 if item.get("material") else 25) and name not in files) or len(data)>10000000 or sum(
                     len(blob) for channel in channels.values() for blob in channel["files"].values()
                     ) + len(data) - len(files.get(name,b"")) > 64000000:
                 abort(413)
@@ -646,6 +646,8 @@ def create_app():
             name = request.args.get("name")
             if name is None:
                 return dict(active=True, names=list(item["files"]), revision=item["revision"],
+                            material=item.get('material',False),kind=item.get('kind'),run=item.get('run'),report=item.get('report',''),
+                            checked=item.get('checked',False),started=item.get('started',False),
                             worker=item.get("worker"),online=monotonic()-item.get("last",-100)<45,
                             remaining=int(item["expires"]-monotonic()))
             if name not in item["files"]:
@@ -752,6 +754,106 @@ def create_app():
     def figure_content(sha):
         return figure_fetch("git/blobs/"+sha,"application/vnd.github.raw+json").content
 
+    # Editable numeric fields only. Files, commands, accounts and paths stay under cluster control.
+    limits={
+     'vasp.encut':(100,1500),'vasp.ediff':(1e-10,.01),'vasp.ediffg':(-1,-1e-5),
+     'vasp.kpoint_spacing':(.03,1),'vasp.sigma':(.001,1),'vasp.dipole_correction':None,
+     'slab.min_vacuum_size':(5,60),'slab.carry_cells_per_facet':(1,10),
+     'sqs_cells.n_steps':(100,1000000),'sqs_cells.seed':(1,2147483647),
+     'adsorption.height':(.3,8),'adsorption.min_adsorbate_distance':(.3,10),
+     'adsorption.relax_top_n':(1,50),'adsorption.gas_box_size':(8,40),
+     'constraints.freeze_bottom_thickness_A':(0,30),'coverage.max_n':(1,100),
+     'coverage.min_OO_distance_A':(.3,20),'thickness.extra_steps':(1,12),
+     'thickness.auto_after_collect':None,'thickness.static':None,
+     'matching.max_hkl':(1,5),'matching.min_slab_thickness':(2,30),'matching.vacuum':(5,60),
+     'matching.max_area':(10,1000),'matching.max_inplane_strain':(.001,.15),
+     'matching.max_angle_misfit_deg':(.01,10),'matching.max_base_interfaces':(1,20),
+     'matching.vector_misfit_tolerance':(.001,.2),'matching.angle_tolerance_deg':(.01,15),
+     'variants.gaps':(.5,10),'variants.registry_grid':(1,12),'variants.max_variants_per_match':(1,128),
+     'variants.dedup_equivalent':None,'constraints.freeze_bulk_center_thickness_A':(0,30),
+     'controller.top_per_match':(1,32),'controller.parallel_absolute':None,
+     'controller.chgdiff':None,'controller.dense_dos':None,'dense_dos.kpoint_spacing':(.02,1),
+     'dense_dos.nedos':(301,30001),'controller.max_retries':(0,5)}
+    adsorbates="H O O_ox O2 OH OOH H2O CO CO2 COOH CHO N NH NH2 NH3 CrO3 CrO2(OH)2 S SH SO2 SO3".split()
+    def defaults(cfg):
+        return {key:cfg[g][f] for key in limits for g,f in [key.split('.')] if f in cfg.get(g,{})}
+    def validate_material(cfg,settings):
+        valid=defaults(cfg)
+        if not isinstance(settings,dict) or set(settings)-valid.keys():raise ValueError("Unknown settings. Reset the form.")
+        for key,value in settings.items():
+            bounds=limits[key]
+            if bounds is None:
+                if type(value)!=bool:raise ValueError(key)
+                continue
+            original=valid[key]
+            if isinstance(original,list):
+                if not isinstance(value,list) or not 1<=len(value)<=8 or (key!='variants.gaps' and len(value)!=len(original)):raise ValueError(key)
+                items=value
+            else:items=[value]
+            for x in items:
+                if type(x) not in (int,float) or not bounds[0]<=x<=bounds[1]:raise ValueError(key)
+                if all(type(b)==int for b in bounds) and key not in ('vasp.encut','slab.min_vacuum_size','matching.min_slab_thickness','matching.vacuum','matching.max_area','adsorption.gas_box_size','constraints.freeze_bottom_thickness_A','constraints.freeze_bulk_center_thickness_A') and type(x)!=int:raise ValueError(key)
+        return {**valid,**settings}
+    @lru_cache(maxsize=2)
+    def material_defaults(kind):
+        file="Surface/workflow_config.json.template" if kind=="Surface" else "interface/workflow_config.json"
+        return json.loads(figure_fetch("contents/"+file+"?ref="+figure_rev,"application/vnd.github.raw+json").content)
+
+    @app.get('/api/material-defaults/<kind>')
+    def workflow_settings(kind):
+        if kind not in ('Surface','interface') or not q_examples_enabled():abort(404)
+        try:
+            cfg=material_defaults(kind)
+            return dict(values=defaults(cfg),adsorbates=adsorbates if kind=='Surface' else [],
+                        bounds=limits,version=figure_rev,defaultAds=cfg.get('adsorption',{}).get('adsorbates',[''])[0])
+        except (requests.RequestException,ValueError):
+            return {"error":"Cannot load the workflow defaults."},503
+
+    stage_options={
+        'Surface':'migration screen promote coverage coverage_static coverage_analysis electronic charge charge_analysis thickness figures'.split(),
+        'interface':['postprocess','figures']}
+    @app.post('/api/material-action')
+    def material_action():
+        req=request.get_json()
+        with sync_lock:
+            prune_sync()
+            c=channels.get(session.get('result_channel'),{})
+            if not c.get('material') or monotonic()-c['last']>60 or c['worker']!='ready':
+                return {"error":"Pair an available materials worker first."},409
+            action=req.get('action')
+            kind=c.get('kind')
+            if action=='attach':
+                if not re.fullmatch(r'[a-f0-9]{24}',str(req.get('id',''))) or req.get('kind') not in stage_options:abort(400)
+                c.update(kind=req['kind'],run=req['id'],checked=False,started=False,files={},revision=c['revision']+1)
+            elif action not in ['status','collect']:
+                if not kind or action not in ['start','resume']+stage_options[kind] or req.get('run')!=c.get('run') or req.get('approve') is not True:abort(409)
+                if action=='start':
+                    if not c.get('checked') or c.get('started'):abort(409)
+                    c['started']=True
+                elif not c.get('started'):abort(409)
+            if not c.get('run'):abort(409)
+            c.update(worker='queued',task=dict(action=action,run=c['run'],kind=c['kind']))
+        return {"accepted":True}
+
+    @app.post('/material-worker')
+    def material_poll():
+        token=request.headers.get("X-Result-Key","")
+        body=request.get_json()
+        with sync_lock:
+            prune_sync()
+            c=next((v for v in channels.values() if "worker" in v and v["token"]==token),None)
+            if not c:return {"paired":False}
+            if not c.get('material'):
+                if c['worker']!='waiting':abort(409)
+                c.update(material=True,worker='ready')
+            c['last']=monotonic()
+            if body.get('done') and c['worker']=='running' and c.get('run')==body.get('run'):
+                c.update(worker='ready',report=str(body.get('report',''))[-12000:],
+                         checked=body.get('checked') is True,started=body.get('started') is True)
+            if c['worker']=='queued' and body.get('idle') is True:
+                c['worker']='running'
+                return dict(paired=True,task=c.pop('task'))
+            return {"paired":True}
     @app.post("/api/material-review/<kind>")
     def material_review(kind):
         from pymatgen.io.vasp import Poscar
@@ -773,11 +875,32 @@ def create_app():
             details.append(dict(role=role,formula=crystal.composition.reduced_formula,sites=len(crystal),
                                 volume=round(crystal.volume,3),elements=sorted(e.symbol for e in crystal.composition.elements)))
         ads=data.get("adsorbate") if kind=="Surface" else None
-        if kind=="Surface" and ads not in ('H','O','O_ox','O2','OH','OOH','H2O','CO','CO2','COOH','CHO','N','NH','NH2','NH3','S','SH','SO2'):abort(400)
-        plan=dict(module=kind,version=figure_rev,structures=details,adsorbate=ads,cluster="wpi",
+        if kind=="Surface" and ads not in adsorbates:abort(400)
+        if not q_examples_enabled():abort(503)
+        try: settings=validate_material(material_defaults(kind),data.get('settings',{}))
+        except ValueError as exc:return {"error":"Invalid setting: "+str(exc)},400
+        except requests.RequestException:return {"error":"Preset unavailable."},503
+        magnet=data.get('magnet','auto')
+        if magnet not in ('auto','fm','afm','nm'):abort(400)
+        cell=data.get('cell')
+        if cell is not None:
+            if kind!='Surface' or not isinstance(cell,list) or len(cell)!=6 or not any(cell[:3]) or not all(type(v)==int and (-5<=v<=5 if i<3 else 1<=v<=12) for i,v in enumerate(cell)):
+                return {"error":"Specify a nonzero facet and three positive repeats."},400
+        settings['vasp.magnetic_order']=magnet
+        plan=dict(module=kind,settings=settings,cell=cell,version=figure_rev,structures=details,adsorbate=ads,cluster="wpi",
                   stages=(["Bulk and facet checks","SQS slabs and clean surfaces","Migration review","Screening","Relaxation and static energies","Coverage, electronic structure and charge density","Thickness convergence"] if kind=="Surface" else
                   ["Lattice matching and strain","Registry screening","Relaxation and adhesion","Absolute interface energies","Charge density and projected DOS"]),
                   status="Input review only. No Slurm submission.")
+        if data.get('preflight') is True:
+            with sync_lock:
+                prune_sync()
+                c=channels.get(session.get('result_channel'),{})
+                if not c.get('material') or c['worker']!='ready' or monotonic()-c['last']>60:
+                    return {"error":"Pair a materials worker before preflight."},409
+                run=secrets.token_hex(12)
+                c.update(run=run,kind=kind,worker='queued',task=dict(action='preflight',kind=kind,run=run,
+                         structures=structures,plan=plan),started=False,checked=False,report='',files={},revision=c['revision']+1)
+                plan['run']=run
         buf=io.BytesIO()
         with zipfile.ZipFile(buf,"w",zipfile.ZIP_DEFLATED) as z:
             for role,content in structures.items():z.writestr('input/'+role+'.vasp',content)
