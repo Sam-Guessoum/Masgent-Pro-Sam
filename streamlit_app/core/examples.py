@@ -45,6 +45,8 @@ ANALYSIS_EXAMPLES: dict[str, Path] = {
     "elastic": _WF / "elastic_constants",
     "aimd": _WF / "aimd_simulations",
     "neb": _WF / "neb_calculations",
+    # Diamond Si computed with this DOS & band workflow on VASP 6.2.1 (PBE, 8 ranks); POTCAR not included.
+    "dos_band": ASSETS / "examples" / "dos_band_Si",
 }
 
 #: Files the analysis tools actually read (everything else is skipped).

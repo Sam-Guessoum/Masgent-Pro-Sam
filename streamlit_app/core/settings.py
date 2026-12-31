@@ -21,12 +21,12 @@ from core.paths import config_dir, default_workspace
 #: Exact environment-variable names read by Masgent (confirmed from source).
 SECRET_KEYS: dict[str, str] = {
     "MP_API_KEY": "Materials Project",
-    "OPENAI_API_KEY": "OpenAI (GPT-5 Nano)",
-    "ANTHROPIC_API_KEY": "Anthropic (Claude Sonnet 4.5)",
-    "GOOGLE_API_KEY": "Google (Gemini 2.5 Flash)",
-    "GROK_API_KEY": "xAI (Grok 4.1 Fast)",
-    "DEEPSEEK_API_KEY": "DeepSeek (DeepSeek Chat)",
-    "DASHSCOPE_API_KEY": "Alibaba Cloud (Qwen Flash)",
+    "OPENAI_API_KEY": "OpenAI",
+    "ANTHROPIC_API_KEY": "Anthropic",
+    "GOOGLE_API_KEY": "Google",
+    "GROK_API_KEY": "xAI",
+    "DEEPSEEK_API_KEY": "DeepSeek",
+    "DASHSCOPE_API_KEY": "Alibaba Cloud",
 }
 
 #: Parameter names that must never be persisted in inputs/results.
@@ -94,7 +94,7 @@ def set_secret(name: str, value: str | None) -> None:
 def all_secret_values() -> list[str]:
     vals = []
     env = read_env_file()
-    for k in SECRET_KEYS:
+    for k in set(SECRET_KEYS) | {name for name in env if name.endswith("_API_KEY")}:
         for v in (env.get(k), os.environ.get(k)):
             if v and len(v.strip()) >= 6:
                 vals.append(v.strip())

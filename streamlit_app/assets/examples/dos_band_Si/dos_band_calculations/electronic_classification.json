@@ -1,0 +1,12 @@
+{
+  "classification": "semiconductor_or_insulator",
+  "calculated_gap_eV": 0.5942999999999996,
+  "gap_threshold_eV": 0.05,
+  "direct_gap": false,
+  "vbm_eV": 5.7538,
+  "cbm_eV": 6.3481,
+  "source": "nonmagnetic electronic probe",
+  "relax_ISMEAR": 0,
+  "relax_SIGMA": 0.05,
+  "warning": "Classification is based on a coarse fixed-structure DFT probe and may change after relaxation."
+}

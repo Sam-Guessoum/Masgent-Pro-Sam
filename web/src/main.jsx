@@ -12,6 +12,7 @@ import { JobsPage } from './pages/jobs.jsx';
 import { SystemPage, HelpPage } from './pages/system.jsx';
 import { MaterialsExplorer } from './materials.jsx';
 import { AccountCard } from './account.jsx';
+import { LoginScene } from './loginScene.jsx';
 
 try {
   document.documentElement.dataset.theme = localStorage.getItem('masgent-theme') ||
@@ -69,6 +70,8 @@ function SignIn({ checking, initialError, onSignedIn, theme, toggleTheme, connec
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError);
   const [show, setShow] = useState(false);
+  const [caps, setCaps] = useState(false);
+  const [shake, setShake] = useState(false);
   useEffect(() => setError(initialError), [initialError]);
 
   async function submit(event) {
@@ -77,35 +80,76 @@ function SignIn({ checking, initialError, onSignedIn, theme, toggleTheme, connec
     try {
       await api('/session', { password: new FormData(event.currentTarget).get('password') });
       onSignedIn();
-    } catch (err) { setError(err.message); } finally { setBusy(false); }
+    } catch (err) { setError(err.message); setShake(true); setTimeout(() => setShake(false), 500); } finally { setBusy(false); }
   }
 
-  return <main className="lock-screen">
-    <div className="lock-orbits" aria-hidden="true"><span /><span /><span /></div>
-    <button className="icon-button theme-corner" onClick={toggleTheme} aria-label="Toggle colour theme">
+  const capsCheck = event => setCaps(Boolean(event.getModifierState?.('CapsLock')));
+
+  return <main className="login">
+    <LoginScene />
+    <div className="login-aurora" aria-hidden="true"><span /><span /><span /></div>
+    <div className="login-grid" aria-hidden="true" />
+    <button className="icon-button login-theme" onClick={toggleTheme} aria-label="Toggle colour theme">
       <Icon name={theme === 'dark' ? 'sun' : 'moon'} /></button>
-    <div className="sign-in card rise">
-      <Brand />
-      <h1>Welcome back</h1>
-      <p className="muted">Sign in to build crystals, prepare VASP workflows, run ML potentials and analyse results.</p>
-      {checking ? <div className="sign-in-check"><span className="spinner" /> Checking your session…</div> :
-        connection.upstream_auth ? <p className="alert alert-info" role="status"><Icon name="info" size={16} /> Sign in through your institution’s portal to open this workspace.</p> :
-        <form onSubmit={submit}>
-          <label className="field">Workspace password
-            <span className="input-affix">
-              <input name="password" type={show ? 'text' : 'password'} autoComplete="current-password" required autoFocus />
-              <button type="button" className="affix-button" onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button>
-            </span>
-          </label>
-          <button className="btn btn-primary btn-block" disabled={busy}>
-            {busy ? <><span className="spinner spinner-light" /> Signing in…</> : <>Sign in <Icon name="arrowRight" size={16} /></>}
-          </button>
-        </form>}
-      {error && <p className="alert alert-error" role="alert"><Icon name="alert" size={16} /> {error}</p>}
-      <ClusterConnections connection={connection} />
+
+    <div className="login-shell">
+      <section className="login-hero" aria-labelledby="login-hero-title">
+        <Brand />
+        <p className="login-eyebrow"><span className="pulse-dot" /> Computational materials workspace</p>
+        <h1 id="login-hero-title">From crystal structure<br /><span className="login-gradient-text">to physical insight.</span></h1>
+        <p className="login-lead">Build structures, prepare and run DFT workflows, train machine-learning potentials and
+          analyse every result in one research workspace.</p>
+        <ul className="login-features">
+          {LOGIN_FEATURES.map(([icon, title, text], i) => <li key={title} style={{ '--i': i }}>
+            <span className="login-feature-icon"><Icon name={icon} size={18} /></span>
+            <span><b>{title}</b><small>{text}</small></span>
+          </li>)}
+        </ul>
+      </section>
+
+      <div className={'login-card' + (shake ? ' is-shaking' : '')}>
+        <div className="login-card-inner">
+          <span className="login-lock" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="4.5" y="10.5" width="15" height="10" rx="2.5" /><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3" /><circle cx="12" cy="15.5" r="1.3" fill="currentColor" /></svg>
+          </span>
+          <h2>Welcome back</h2>
+          <p className="muted">Sign in to continue to your Masgent workspace.</p>
+          {checking ? <div className="sign-in-check"><span className="spinner" /> Checking your session…</div> :
+            connection.upstream_auth ? <p className="alert alert-info" role="status"><Icon name="info" size={16} /> Sign in through your institution’s portal to open this workspace.</p> :
+            <form onSubmit={submit} noValidate={false}>
+              <label className="field login-field">
+                <span className="login-label">Workspace password</span>
+                <span className="input-affix login-input">
+                  <svg className="login-input-icon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
+                    <circle cx="8" cy="15" r="4" /><path d="M11 12l8-8M16 7l2.5 2.5M14 9l2 2" /></svg>
+                  <input name="password" type={show ? 'text' : 'password'} autoComplete="current-password" required autoFocus
+                    placeholder="Enter the workspace password" onKeyUp={capsCheck} onKeyDown={capsCheck}
+                    aria-invalid={Boolean(error) || undefined} aria-describedby={caps ? 'login-caps' : undefined} />
+                  <button type="button" className="affix-button" onClick={() => setShow(!show)} aria-pressed={show}>{show ? 'Hide' : 'Show'}</button>
+                </span>
+              </label>
+              {caps && <p id="login-caps" className="login-caps"><Icon name="alert" size={14} /> Caps Lock is on</p>}
+              <button className="btn btn-primary btn-block login-submit" disabled={busy}>
+                {busy ? <><span className="spinner spinner-light" /> Signing in…</> : <>Sign in <Icon name="arrowRight" size={16} /></>}
+              </button>
+            </form>}
+          {error && <p className="alert alert-error" role="alert"><Icon name="alert" size={16} /> {error}</p>}
+          <ClusterConnections connection={connection} />
+          <p className="login-note"><Icon name="info" size={14} /> Access is limited to members of this workspace. Sessions expire automatically.</p>
+        </div>
+      </div>
     </div>
+    <footer className="login-footer">Masgent · Materials Simulation Agent</footer>
   </main>;
 }
+
+const LOGIN_FEATURES = [
+  ['atom', 'Structures & defects', 'Crystals from five databases, supercells, vacancies, SQS and interfaces.'],
+  ['flow', 'DFT workflows', 'Convergence, EOS, elastic, AIMD, NEB, DOS & band on VASP.'],
+  ['mlp', 'ML potentials', 'Fast relaxations and molecular dynamics with pretrained models.'],
+  ['gauge', 'Analysis you can publish', 'Figures, band gaps and transport, with every run kept.'],
+];
 
 function Workspace({ signOut, sessionEnded, theme, toggleTheme, connection }) {
   const toast = useToast();
@@ -217,7 +261,7 @@ function Workspace({ signOut, sessionEnded, theme, toggleTheme, connection }) {
   const link = (target, label, icon, extra) => {
     const current = target === '' ? section === '' : section === 'tools' ? [section,first,second].filter(Boolean).join('/') === target : section === target;
     return <a href={'#/' + target} className="nav-link" aria-current={current ? 'page' : undefined}>
-      <Icon name={icon} /><span>{label}</span>{extra}
+      <Icon name={icon} className={'nav-icon ni-' + icon} /><span>{label}</span>{extra}
     </a>;
   };
 
@@ -249,7 +293,7 @@ function Workspace({ signOut, sessionEnded, theme, toggleTheme, connection }) {
         <ClusterConnections connection={connection} compact />
         <AccountCard theme={theme} toggleTheme={toggleTheme} />
         {connection.upstream_auth ? <p className="cluster-session">Manage sign-out in your institution’s portal.</p>
-          : <button className="nav-link nav-signout" onClick={signOut}><Icon name="logout" /><span>Sign out</span></button>}
+          : <button className="nav-link nav-signout" onClick={signOut}><Icon name="logout" className="nav-icon ni-logout" /><span>Sign out</span></button>}
       </aside>
       <div className="scrim" onClick={() => setNavOpen(false)} aria-hidden="true" />
       <div className="main-column">

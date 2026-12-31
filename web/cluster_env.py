@@ -36,32 +36,62 @@ PY
 
 masgent_version() { "$1" -c 'import sys; print("%d%02d" % sys.version_info[:2])' 2>/dev/null; }
 
-# Sets masgent_base (a Python 3 command) and masgent_module (the module it needs, or nothing).
-masgent_pick_python() {
-    local candidate version best_version=0 name
-    masgent_base="" masgent_module=""
-    for candidate in python3.13 python3.12 python3.11 python3.10 python3; do
+# Every Python 3.8+ on the login node and in its module system, newest first: "version|command|module".
+masgent_pythons() {
+    local candidate version name
+    {
+    for candidate in python3.14 python3.13 python3.12 python3.11 python3.10 python3.9 python3.8 python3 /usr/bin/python3; do
         candidate=$(type -P "$candidate") || continue
-        version=$(masgent_version "$candidate") || continue
-        (( version > best_version )) && { masgent_base=$candidate; best_version=$version; }
+        version=$(masgent_version "$candidate") && (( version >= 308 )) && printf '%s|%s|\n' "$version" "$candidate"
     done
-    # pymatgen needs Python 3.10 or newer: look in the module system when the login node's is older.
-    if (( best_version < 310 )) && type module >/dev/null 2>&1; then
+    if type module >/dev/null 2>&1; then
         while IFS= read -r name; do
             version=$( (module load "$name" >/dev/null 2>&1 && masgent_version "$(type -P python3)") ) || continue
-            if (( version >= 310 )); then
-                masgent_module=$name; masgent_base=python3; best_version=$version
-                module load "$name" >/dev/null 2>&1
-                break
-            fi
+            (( version >= 308 )) && printf '%s|python3|%s\n' "$version" "$name"
         done < <(module -t avail 2>&1 | sed 's/(.*)//; s/[[:space:]]*$//' \
-                 | grep -E '^(python|Python|anaconda3?|Anaconda3?|miniconda3?|miniforge3?)/[0-9]' | sort -t/ -k2 -V -r)
+                 | grep -E '^(python|Python|anaconda3?|Anaconda3?|miniconda3?|miniforge3?)/[0-9]' | sort -u)
     fi
-    if [[ -z $masgent_base ]]; then
-        echo "No Python 3 was found on the login node or in its module system."
-        return 1
+    } | sort -t'|' -k1,1nr -s | awk -F'|' '!seen[$2 "|" $3]++'
+}
+
+# Creates $1 as a virtual environment with pip. Python installs often lack venv or ensurepip,
+# so each Python is tried in turn, and pip is fetched with get-pip.py when only it is missing.
+masgent_create_env() {
+    local env=$1 log=$2 version base module tried="" made=""
+    while IFS='|' read -r version base module; do
+        [[ -n $module ]] && { module load "$module" >/dev/null 2>&1 || continue; }
+        local label="$("$base" --version 2>&1)${module:+ (module $module)}"
+        rm -rf "$env"
+        if "$base" -m venv "$env" >"$log" 2>&1; then
+            made=$label
+        elif rm -rf "$env" && "$base" -m venv --without-pip "$env" >>"$log" 2>&1 && masgent_online "$env/bin/python" \
+                && timeout 300 "$env/bin/python" - >>"$log" 2>&1 <<'PY'
+import os, runpy, sys, tempfile, urllib.request
+path = tempfile.mktemp(suffix="-get-pip.py")
+urllib.request.urlretrieve(os.environ.get("MASGENT_GET_PIP_URL") or "https://bootstrap.pypa.io/get-pip.py", path)
+sys.argv = [path, "-q", "--no-cache-dir"]
+runpy.run_path(path, run_name="__main__")
+PY
+        then
+            made="$label, with pip from get-pip.py"
+        fi
+        if [[ -n $made ]] && "$env/bin/python" -m pip --version >/dev/null 2>&1; then
+            [[ -n $module ]] && printf '%s\n' "$module" > "$env/masgent-module"
+            echo "Created the Masgent Python environment in $env with $made."
+            (( version >= 310 )) || echo "Python $((version / 100)).$((version % 100)) is older than pymatgen's newest releases need; an older pymatgen is installed."
+            return 0
+        fi
+        made=""
+        tried+="  $label: $(grep -v '^\s*$' "$log" | tail -n 1)"$'\n'
+        rm -rf "$env"
+        [[ -n $module ]] && module unload "$module" >/dev/null 2>&1
+    done < <(masgent_pythons)
+    if [[ -z $tried ]]; then
+        echo "No Python 3.8 or newer was found on the login node or in its module system."
+    else
+        printf 'Could not create a Python environment with any Python on the cluster:\n%s' "$tried"
     fi
-    (( best_version >= 310 )) || echo "Only Python $((best_version / 100)).$((best_version % 100)) was found; pymatgen may not install. Newer Python is needed for the NEB workflow."
+    return 1
 }
 
 # Makes python3 the Masgent environment, creating it or adding packages first when needed.
@@ -75,14 +105,7 @@ masgent_python() {
     fi
     if [[ -r $env/masgent-module ]]; then module load "$(cat "$env/masgent-module")" >/dev/null 2>&1; fi
     if ! "$env/bin/python" -c 'import sys' >/dev/null 2>&1; then
-        masgent_pick_python || { exec 9>&-; return 1; }
-        rm -rf "$env"
-        echo "Creating the Masgent Python environment in $env with $("$masgent_base" --version 2>&1)${masgent_module:+ from module $masgent_module}..."
-        if ! "$masgent_base" -m venv "$env" >"$log" 2>&1; then
-            echo "Could not create a Python environment with $masgent_base:"; tail -n 5 "$log"
-            rm -rf "$env"; exec 9>&-; return 1
-        fi
-        [[ -n $masgent_module ]] && printf '%s\n' "$masgent_module" > "$env/masgent-module"
+        masgent_create_env "$env" "$log" || { exec 9>&-; return 1; }
         masgent_online "$env/bin/python" && "$env/bin/python" -m pip install -q --no-cache-dir --disable-pip-version-check --timeout 30 --retries 3 --upgrade pip >/dev/null 2>&1
     fi
     if ! "$env/bin/python" -c "import $MASGENT_IMPORTS" >/dev/null 2>&1; then

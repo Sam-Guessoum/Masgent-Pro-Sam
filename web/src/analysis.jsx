@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { EmptyState, Icon, Modal, Skeleton, StatusBadge, useInterval, useToast } from './ui.jsx';
+import { ImageViewer } from './imageViewer.jsx';
 
 const encoded = name => name.split('/').map(encodeURIComponent).join('/');
 
@@ -69,9 +70,13 @@ export function GraphAnalysis({ run, api, onError }) {
       <p className="muted small">{analysis.source}</p>
     </section>}
 
-    {zoomed && <Modal title={zoomed.split('/').pop()} onClose={() => setZoomed('')} wide>
-      <img className="zoomed-plot" src={`${base}/plot/${encoded(zoomed)}`} alt={zoomed.split('/').pop()} />
-    </Modal>}
+    {zoomed && (() => {
+      // Every figure of the analysis, in section order, so the viewer can step through them.
+      const figures = [...new Set(analysis.sections.flatMap(section => [section.figure, ...(section.figures || [])]).filter(Boolean))];
+      if (!figures.includes(zoomed)) figures.unshift(zoomed);
+      return <ImageViewer index={figures.indexOf(zoomed)} onIndex={i => setZoomed(figures[i])} onClose={() => setZoomed('')}
+        images={figures.map(file => ({ src: `${base}/plot/${encoded(file)}`, name: file.split('/').pop(), download: `${base}/files/${encoded(file)}` }))} />;
+    })()}
   </div>;
 }
 

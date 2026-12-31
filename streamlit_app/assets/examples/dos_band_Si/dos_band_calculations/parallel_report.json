@@ -1,0 +1,83 @@
+{
+  "00_electronic_probe": {
+    "stage": "00_electronic_probe",
+    "method": "pbe",
+    "tasks": 8,
+    "natoms": 8,
+    "kpoint_kind": "mesh",
+    "mesh": [
+      5,
+      5,
+      5
+    ],
+    "irreducible_or_path_kpoints": 10,
+    "KPAR": 2,
+    "NCORE": 2,
+    "ranks_per_kgroup": 4,
+    "rule": "heuristic; benchmark representative systems before production"
+  },
+  "01_relax": {
+    "stage": "01_relax",
+    "method": "pbe",
+    "tasks": 8,
+    "natoms": 8,
+    "kpoint_kind": "mesh",
+    "mesh": [
+      5,
+      5,
+      5
+    ],
+    "irreducible_or_path_kpoints": 10,
+    "KPAR": 2,
+    "NCORE": 2,
+    "ranks_per_kgroup": 4,
+    "rule": "heuristic; benchmark representative systems before production"
+  },
+  "02_scf": {
+    "stage": "02_scf",
+    "method": "pbe",
+    "tasks": 8,
+    "natoms": 8,
+    "kpoint_kind": "mesh",
+    "mesh": [
+      8,
+      8,
+      8
+    ],
+    "irreducible_or_path_kpoints": 35,
+    "KPAR": 1,
+    "NCORE": 2,
+    "ranks_per_kgroup": 8,
+    "rule": "heuristic; benchmark representative systems before production"
+  },
+  "03_dos": {
+    "stage": "03_dos",
+    "method": "pbe",
+    "tasks": 8,
+    "natoms": 8,
+    "kpoint_kind": "mesh",
+    "mesh": [
+      10,
+      10,
+      10
+    ],
+    "irreducible_or_path_kpoints": 56,
+    "KPAR": 1,
+    "NCORE": 2,
+    "ranks_per_kgroup": 8,
+    "rule": "heuristic; benchmark representative systems before production"
+  },
+  "04_band": {
+    "stage": "04_band",
+    "method": "pbe",
+    "tasks": 8,
+    "natoms": 8,
+    "kpoint_kind": "line",
+    "mesh": null,
+    "irreducible_or_path_kpoints": 12,
+    "KPAR": 1,
+    "NCORE": 2,
+    "ranks_per_kgroup": 8,
+    "rule": "memory-conservative KPAR for line-mode band calculations"
+  }
+}

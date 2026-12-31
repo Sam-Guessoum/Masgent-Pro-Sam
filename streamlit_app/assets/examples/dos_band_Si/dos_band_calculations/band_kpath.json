@@ -1,0 +1,96 @@
+{
+  "scheme": "SeeK-path HPKOT: Fd-3m (No. 227), cF2",
+  "generator": "seekpath.get_path_orig_cell",
+  "seekpath_version": "2.2.2",
+  "spacegroup_international": "Fd-3m",
+  "spacegroup_number": 227,
+  "bravais_lattice": "cF",
+  "bravais_lattice_extended": "cF2",
+  "input_volume_wrt_primitive": null,
+  "volume_ratio_source": "unavailable",
+  "input_is_supercell": null,
+  "display_paths": [
+    [
+      "$\\Gamma$",
+      "X"
+    ],
+    [
+      "X",
+      "U"
+    ],
+    [
+      "K",
+      "$\\Gamma$"
+    ],
+    [
+      "$\\Gamma$",
+      "L"
+    ],
+    [
+      "L",
+      "W"
+    ],
+    [
+      "W",
+      "X"
+    ]
+  ],
+  "points": {
+    "GAMMA": {
+      "display_label": "$\\Gamma$",
+      "fractional_reciprocal_coordinates": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "X": {
+      "display_label": "X",
+      "fractional_reciprocal_coordinates": [
+        0.0,
+        0.9999999999999999,
+        0.0
+      ]
+    },
+    "L": {
+      "display_label": "L",
+      "fractional_reciprocal_coordinates": [
+        0.49999999999999994,
+        0.49999999999999994,
+        0.49999999999999994
+      ]
+    },
+    "W": {
+      "display_label": "W",
+      "fractional_reciprocal_coordinates": [
+        0.49999999999999994,
+        0.9999999999999999,
+        0.0
+      ]
+    },
+    "W_2": {
+      "display_label": "W_2",
+      "fractional_reciprocal_coordinates": [
+        0.0,
+        0.9999999999999999,
+        0.49999999999999994
+      ]
+    },
+    "K": {
+      "display_label": "K",
+      "fractional_reciprocal_coordinates": [
+        0.7499999999999999,
+        0.7499999999999999,
+        0.0
+      ]
+    },
+    "U": {
+      "display_label": "U",
+      "fractional_reciprocal_coordinates": [
+        0.24999999999999997,
+        0.9999999999999999,
+        0.24999999999999986
+      ]
+    }
+  }
+}

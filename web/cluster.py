@@ -32,7 +32,7 @@ from paramiko.auth_strategy import AuthSource, AuthStrategy
 
 import cluster_env
 from cluster_queue import FIND_SLURM, QueueError, job_ids, job_live, neb_live, other_jobs, parse_probe, probe_script
-from q_infinite import QInfiniteError, Workflow, remove as remove_tree
+from q_infinite import EXAMPLE_FILES, QInfiniteError, Workflow, remove as remove_tree
 
 PROFILE = "wpi"
 NEEDED = {"aimd": ("AIMD/AIMD.sh", "AIMD/submit_aimd.sh", "AIMD/prepare_aimd.py", "AIMD/workflow_config.json",
@@ -892,6 +892,27 @@ def register_cluster(app, storage, load_structure):
         except (QInfiniteError, OSError, ValueError, KeyError):
             defaults = {}  # workflow.info() says why
         return {**state(), "defaults": defaults, "workflow": workflow.info()}
+
+    @app.get("/api/cluster/examples")
+    def cluster_examples():
+        """Which example figures this server can show (they come from the private Q_Infinite repository)."""
+        try:
+            found = [path for path in EXAMPLE_FILES if workflow.example(path)]
+        except QInfiniteError as exc:
+            return {"available": [], "error": str(exc)}
+        return {"available": found, "error": None if found else "The example figures are not available on this server."}
+
+    @app.get("/api/cluster/examples/<path:relative>")
+    def cluster_example(relative):
+        try:
+            path = workflow.example(relative)
+        except QInfiniteError:
+            path = None
+        if path is None:
+            abort(404)
+        response = send_file(path, mimetype=mimetypes.guess_type(path.name)[0] or "application/octet-stream", max_age=0)
+        response.headers["X-Masgent-Cache"] = "private, max-age=86400"  # fixed figures: see protect_response
+        return response
 
     @app.post("/api/cluster/connect")
     def cluster_connect():

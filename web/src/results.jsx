@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { EmptyState, Icon, Modal, Skeleton } from './ui.jsx';
 import { CrystalPreview } from './materials.jsx';
+import { ImageViewer } from './imageViewer.jsx';
 
 const encoded = name => name.split('/').map(encodeURIComponent).join('/');
 const dataFile = /\.csv$|(?:^|\/)(?:elastic_constants\.txt|masgent_mlps_(?:md|single|eos_[^/]+|elastic_[^/]+)\.log)$/i;
@@ -84,9 +85,8 @@ export function CalculationResults({ run, api, onError }) {
       </div>
       <Dataset key={active} endpoint={`/runs/${encodeURIComponent(run.run_id)}/data/${encoded(active)}`} api={api} onError={onError} />
     </div>}
-    {zoomed && <Modal title={zoomed.split('/').pop()} onClose={() => setZoomed('')} wide>
-      <img className="zoomed-plot" src={`${base}/plot/${encoded(zoomed)}`} alt={zoomed.split('/').pop()} />
-    </Modal>}
+    {zoomed && plots.includes(zoomed) && <ImageViewer index={plots.indexOf(zoomed)} onIndex={i => setZoomed(plots[i])} onClose={() => setZoomed('')}
+      images={plots.map(file => ({ src: `${base}/plot/${encoded(file)}`, name: file.split('/').pop(), download: `${base}/files/${encoded(file)}` }))} />}
   </div>;
 }
 

@@ -34,13 +34,15 @@ from core.settings import get_secret, redact
 os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 
 PROVIDERS: dict[str, dict[str, Any]] = {
-    "Masgent AI (hosted, no key)": {"key": None, "model": "gpt-6-luna", "note": "Sends prompts to the Masgent team's server (masgent-ai.onrender.com). First reply can take ~1 minute (cold start)."},
-    "OpenAI · GPT-6 Luna": {"key": "OPENAI_API_KEY", "model": "gpt-6-luna"},
-    "Anthropic · Claude Sonnet 4.5": {"key": "ANTHROPIC_API_KEY", "model": "claude-sonnet-4-5"},
-    "Google · Gemini 2.5 Flash": {"key": "GOOGLE_API_KEY", "model": "gemini-2.5-flash"},
-    "xAI · Grok 4.1 Fast": {"key": "GROK_API_KEY", "model": "grok-4-1-fast-non-reasoning"},
-    "DeepSeek · DeepSeek Chat": {"key": "DEEPSEEK_API_KEY", "model": "deepseek-chat"},
-    "Alibaba · Qwen Flash": {"key": "DASHSCOPE_API_KEY", "model": "qwen-flash"},
+    # gpt-6-luna reasons by default, and OpenAI's Chat Completions refuses tools while it does: turn reasoning off.
+    "Masgent AI (hosted, no key)": {"key": None, "model": "gpt-6-luna", "settings": {"thinking": False},
+                                    "note": "Sends prompts to the Masgent team's server (masgent-ai.onrender.com). First reply can take ~1 minute (cold start)."},
+    "OpenAI": {"key": "OPENAI_API_KEY", "model": "gpt-6-luna", "settings": {"thinking": False}},
+    "Anthropic": {"key": "ANTHROPIC_API_KEY", "model": "claude-sonnet-4-5"},
+    "Google": {"key": "GOOGLE_API_KEY", "model": "gemini-2.5-flash"},
+    "xAI": {"key": "GROK_API_KEY", "model": "grok-4-1-fast-non-reasoning"},
+    "DeepSeek": {"key": "DEEPSEEK_API_KEY", "model": "deepseek-chat"},
+    "Alibaba Cloud": {"key": "DASHSCOPE_API_KEY", "model": "qwen-flash"},
 }
 
 READ_ONLY_TOOLS = {"list_files", "read_file"}
@@ -48,13 +50,31 @@ _APPROVE_RE = re.compile(r"^\s*(yes|y|yep|ok|okay|sure|proceed|go ahead|go|confi
 _PLAN_RE = re.compile(r"\b(plan|confirm|proceed|approve|shall i|should i|would you like)\b", re.I)
 
 
+def all_providers() -> dict[str, dict[str, Any]]:
+    """Built-in providers plus those added from the browser (any OpenAI-compatible endpoint)."""
+    from core import ai_providers
+
+    custom = {name: spec for name, spec in ai_providers.specs().items() if name not in PROVIDERS}
+    return {**PROVIDERS, **custom}
+
+
+def provider_spec(provider: str) -> dict[str, Any]:
+    spec = PROVIDERS.get(provider) or all_providers().get(provider)
+    if spec is None:
+        raise RuntimeError(f"{provider} is no longer set up. Start a new chat.")
+    return spec
+
+
 def build_model(provider: str):  # noqa: ANN201
-    spec = PROVIDERS[provider]
+    spec = provider_spec(provider)
     key = get_secret(spec["key"]) if spec["key"] else None
     if spec["key"] and not key:
-        raise RuntimeError(f"{provider} needs {spec['key']}: add it in Settings → AI providers.")
+        raise RuntimeError(f"{provider} has no API key. Add it under API keys.")
     from pydantic_ai.models.openai import OpenAIChatModel
     from pydantic_ai.providers.openai import OpenAIProvider
+
+    if spec.get("base_url"):
+        return OpenAIChatModel(spec["model"], provider=OpenAIProvider(base_url=spec["base_url"], api_key=key))
 
     if provider.startswith("Masgent"):
         return OpenAIChatModel(spec["model"], provider=OpenAIProvider(base_url="https://masgent-ai.onrender.com/v1",
@@ -95,6 +115,39 @@ def _replace_token(obj: Any, token: str, value: str) -> Any:
     return obj
 
 
+# Providers whose account answered "no credits": new chats go straight to the guide until this expires.
+_QUOTA_OUT: dict[str, float] = {}
+QUOTA_RETRY_S = 600
+_QUOTA_CODES = ("credit_balance_exhausted", "insufficient_quota", "billing_hard_limit", "credit balance is too low")
+
+
+def provider_out_of_credits(provider: str) -> bool:
+    import time
+
+    since = _QUOTA_OUT.get(provider)
+    return since is not None and time.monotonic() - since < QUOTA_RETRY_S
+
+
+def friendly_error(provider: str, error: Exception) -> str:
+    """Turn a provider exception into one sentence a researcher can act on."""
+    text, name = str(error), type(error).__name__
+    low = text.lower()
+    if any(code in low for code in _QUOTA_CODES):
+        return f"{provider} has no credits left. Add your own API key under API keys, then start a new chat."
+    if "401" in text or "invalid_api_key" in low or "authentication" in low or "invalid x-api-key" in low:
+        return f"{provider} rejected the API key. Check it under API keys, then start a new chat."
+    if "429" in text or "rate limit" in low or "ratelimit" in name.lower():
+        return f"{provider} is rate-limiting requests. Wait a minute and press Ask again."
+    if "model_not_found" in low or ("404" in text and "model" in low):
+        return f"{provider} does not offer this model to your account. Choose another model in a new chat."
+    if any(word in low for word in ("timed out", "timeout", "connecterror", "connection", "getaddrinfo", "502", "503", "504")) \
+            or name in ("APIConnectionError", "APITimeoutError", "ConnectError", "ReadTimeout"):
+        return f"Could not reach {provider}. Check the server's internet connection and press Ask again."
+    if "context_length" in low or "maximum context" in low or "too many tokens" in low:
+        return "The conversation is too long for this model. Start a new chat."
+    return redact(f"{name}: {text}")[:600]
+
+
 async def keep_recent_messages(messages: list) -> list:
     """Same 20-message window as Masgent's ``ai_backend.keep_recent_messages``."""
     from pydantic_ai.messages import ModelRequest, ModelResponse, SystemPromptPart, ToolCallPart, ToolReturnPart
@@ -128,6 +181,7 @@ class Turn:
     ts: str = field(default_factory=lambda: dt.datetime.now().isoformat(timespec="seconds"))
     error: str | None = None
     plan: bool = False
+    guide: bool = False  # answered by the offline tool guide, not the AI model
 
 
 class ChatSession:
@@ -147,6 +201,7 @@ class ChatSession:
         self._lock = threading.RLock()
         self._model = model
         self._agent = None
+        self._no_quota = model is None and provider_out_of_credits(provider)
         self.tool_timeout = tool_timeout
         self._log({"event": "session_start", "provider": provider, "project": project})
 
@@ -172,13 +227,15 @@ class ChatSession:
                 "'not approved yet' if you call it before approval. Paths starting with {SESSION} refer to the current session folder."
             )
             model = self._model or build_model(self.provider)
+            settings = provider_spec(self.provider).get("settings") if self._model is None else None
             try:  # pydantic-ai >= 2: history processors are a capability (Masgent's kwarg was removed, K24)
                 from pydantic_ai.capabilities import ProcessHistory
 
-                self._agent = Agent(model=model, system_prompt=prompt, tools=wrapped,
+                self._agent = Agent(model=model, system_prompt=prompt, tools=wrapped, model_settings=settings,
                                     capabilities=[ProcessHistory(keep_recent_messages)])
             except ImportError:
-                self._agent = Agent(model=model, system_prompt=prompt, tools=wrapped, history_processors=[keep_recent_messages])
+                self._agent = Agent(model=model, system_prompt=prompt, tools=wrapped, model_settings=settings,
+                                    history_processors=[keep_recent_messages])
         return self._agent
 
     def _wrap(self, name: str, func):  # noqa: ANN001, ANN202
@@ -232,15 +289,19 @@ class ChatSession:
     def _run_turn(self, text: str) -> None:
         turn = self.turns[-1]
         try:
-            if getattr(self, "_no_quota", False):
-                turn.text = local_guide(text)
+            if self._no_quota and provider_out_of_credits(self.provider):
+                turn.text, turn.guide = local_guide(text), True
             else:
+                self._no_quota = False
                 asyncio.run(self._stream(text, turn))
         except Exception as e:  # noqa: BLE001
-            turn.error = redact(f"{type(e).__name__}: {e}")
-            if not turn.tool_runs and not turn.text and any(code in str(e) for code in ("credit_balance_exhausted", "insufficient_quota")):
+            turn.error = friendly_error(self.provider, e)
+            if not turn.tool_runs and not turn.text and any(code in str(e).lower() for code in _QUOTA_CODES):
+                import time
+
+                _QUOTA_OUT[self.provider] = time.monotonic()
                 self._no_quota = True
-                turn.text = local_guide(text)
+                turn.text, turn.guide = local_guide(text), True
                 turn.error = None
         finally:
             ran_tools = any(t["tool"] not in READ_ONLY_TOOLS for t in turn.tool_runs)
@@ -291,7 +352,7 @@ def local_guide(text):
                "generate_supercell_from_poscar": {"supercell", "supercells"},
                "run_simulation_using_mlps": {"mlp", "chgnet"}}
     for item in CATALOG:
-        tokens = set(re.findall(r"[a-z0-9]+", item.title.lower())) | aliases.get(item.id, set())
+        tokens = set(re.findall(r"[a-z0-9]+", " ".join([item.title, item.section, *item.keywords]).lower())) | aliases.get(item.id, set())
         hits = {w for w in words & tokens if len(w) > 2}
         if not hits:
             continue
@@ -309,7 +370,9 @@ def local_guide(text):
                 message += f" This tool is unavailable because {package} is missing. Open the tool's Example to preview the workflow."
         if "PSP" in item.needs:
             message += " Local generation requires a licensed POTCAR library. Check System status."
-        entries.append((len(hits), f"**{item.title}** — {message}"))
-    rows = [msg for _, msg in sorted(entries, key=lambda x: -x[0])[:4]]
-    return "\n\n".join(["**Local guide** · AI provider out of credits. No job submitted."] +
-                       (rows or ["Enter a tool name such as Supercell, SQS or Model design. For AI responses, select a funded provider in a new chat."]))
+        entries.append((len(hits), f"- **[{item.title}](#/tools/{item.page}/{item.id})** — {message}"))
+    rows = [msg for _, msg in sorted(entries, key=lambda x: -x[0])[:5]]
+    if rows:
+        return "\n".join(["These Masgent tools match your request. Open one to fill in the form and run it:", "", *rows])
+    return ("No tool matched those words. Try a tool name such as *supercell*, *vacancy*, *SQS*, *EOS*, *elastic*, "
+            "*DOS*, *band structure* or *MLP*, or browse [all tools](#/tools/workflows).")

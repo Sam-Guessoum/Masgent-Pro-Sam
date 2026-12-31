@@ -53,10 +53,12 @@ export function Assistant() {
     setProviders(data);
     setProvider(current => {
       const ok = data.providers.filter(item => item.configured);
-      if (preferKeyed && !chat) return (ok.find(item => item.key) || ok[0])?.name || '';
-      return ok.some(item => item.name === current) ? current : ok[0]?.name || '';
+      const funded = ok.filter(item => !item.out_of_credits);
+      if (preferKeyed) return (funded.find(item => item.key) || funded.find(item => item.name === current) || funded[0] || ok[0])?.name || '';
+      if (ok.some(item => item.name === current)) return current;
+      return (funded[0] || ok[0])?.name || '';
     });
-  }).catch(reportError), [reportError, chat]);
+  }).catch(reportError), [reportError]);
 
   useEffect(() => {
     loadProviders();
@@ -67,10 +69,10 @@ export function Assistant() {
   const poll = useCallback(() => {
     if (!chat) return;
     api('/assistant/sessions/' + encodeURIComponent(chat.id)).then(next => {
-      if (chat.busy && !next.busy) refreshRuns();
+      if (chat.busy && !next.busy) { refreshRuns(); if (next.guide_mode !== chat.guide_mode) loadProviders(); }
       setChat(next);
     }).catch(err => { if (err.status === 404) { sessionStorage.removeItem(CHAT_KEY); setChat(null); } });
-  }, [chat, refreshRuns]);
+  }, [chat, refreshRuns, loadProviders]);
   useInterval(poll, chat?.busy ? 700 : null);
   useInterval(() => tick(n => n + 1), chat?.busy ? 1000 : null);
   useEffect(() => { setBusySince(chat?.busy ? (since => since ?? Date.now()) : null); }, [chat?.busy]);
@@ -124,7 +126,10 @@ export function Assistant() {
       if (select) el.select(); else el.setSelectionRange(value.length, value.length);
     });
   };
-  const newChat = () => { sessionStorage.removeItem(CHAT_KEY); setChat(null); setError(''); setText(''); input.current?.focus(); };
+  const newChat = () => {
+    sessionStorage.removeItem(CHAT_KEY); setChat(null); setError(''); setText('');
+    loadProviders(true).finally(() => input.current?.focus());
+  };
   const exportChat = () => {
     const body = chat.turns.map(turn => {
       const who = turn.role === 'user' ? '**You**' : '**Masgent**';
@@ -148,6 +153,8 @@ export function Assistant() {
   const elapsed = busySince ? Math.max(0, Math.round((Date.now() - busySince) / 1000)) : 0;
   const providerInfo = providers.providers.find(item => item.name === provider);
   const awaitingApproval = lastTurn?.plan && !busy;
+  const guideMode = Boolean(chat ? chat.guide_mode : providerInfo?.out_of_credits);
+  const keyedReady = providers.providers.some(item => item.key && item.configured && !item.out_of_credits);
 
   return <div className="assistant">
     <header className="assistant-head">
@@ -158,10 +165,10 @@ export function Assistant() {
       </div>
       <div className="assistant-controls">
         <label className={'provider-pill' + (chat ? ' locked' : '')} title={chat ? 'Start a new chat to change the model' : 'Choose the AI model'}>
-          <span className={'provider-dot' + (providerInfo?.configured ? ' on' : '')} />
+          <span className={'provider-dot' + (guideMode ? ' warn' : providerInfo?.configured ? ' on' : '')} />
           <select value={provider} disabled={Boolean(chat)} onChange={event => setProvider(event.target.value)} aria-label="AI model">
             {providers.providers.map(item => <option key={item.name} value={item.name} disabled={!item.configured}>
-              {item.name}{item.configured ? '' : ` (requires ${item.key})`}</option>)}
+              {item.name}{!item.configured ? " — add an API key" : item.out_of_credits ? ' — out of credits' : ''}</option>)}
           </select>
         </label>
         <button className={'btn btn-ghost btn-sm' + (keysOpen ? ' active' : '')} onClick={() => setKeysOpen(!keysOpen)} aria-expanded={keysOpen}>
@@ -178,8 +185,19 @@ export function Assistant() {
       <AiKeysPanel onChange={() => loadProviders(true)} />
     </section>}
 
+    {guideMode && <div className="guide-banner" role="status">
+      <span className="guide-banner-icon"><Icon name="alert" size={18} /></span>
+      <div><strong>{(chat?.provider || provider).split(' (')[0]} is out of credits</strong>
+        <p>The assistant is in <b>guide mode</b>: it points you to the right tool and its form, but it cannot reason about your
+          system or run jobs. {keyedReady ? 'A model with your own key is ready.' : 'Add an API key for any provider to get full AI answers.'}</p></div>
+      <div className="guide-banner-actions">
+        {keyedReady && chat ? <button className="btn btn-primary btn-sm" onClick={newChat} disabled={busy}><Icon name="refresh" size={14} /> New chat with your key</button>
+          : !keysOpen && <button className="btn btn-primary btn-sm" onClick={() => setKeysOpen(true)}><Icon name="gauge" size={14} /> Add an API key</button>}
+      </div>
+    </div>}
+
     <section className="chat card">
-      {providerInfo?.note && !chat && <p className="chat-note"><Icon name="info" size={14} /> {providerInfo.note}</p>}
+      {providerInfo?.note && !chat && !guideMode && <p className="chat-note"><Icon name="info" size={14} /> {providerInfo.note}</p>}
       <div className="chat-scroll" ref={scroller} onScroll={onScroll} aria-live="polite">
         {!turns.length ? <div className="chat-empty">
           <div className="chat-orb"><Icon name="sparkle" size={28} /></div>
@@ -240,7 +258,9 @@ function Message({ turn, streaming, titleOf, onEdit, onRetry, children }) {
   return <article className={'message ' + (user ? 'from-user' : 'from-assistant')}>
     <span className="avatar" aria-hidden="true">{user ? 'You' : <Icon name="sparkle" size={15} />}</span>
     <div className="message-body">
-      <div className="message-meta"><b>{user ? 'You' : 'Masgent'}</b><time>{timeOf(turn.ts)}</time></div>
+      <div className="message-meta"><b>{user ? 'You' : 'Masgent'}</b>
+        {turn.guide && <span className="guide-tag" title="Answered from the tool catalogue because the AI model is out of credits">Guide mode</span>}
+        <time>{timeOf(turn.ts)}</time></div>
       <div className="bubble">
         {turn.text ? (user ? <div className="message-text">{turn.text}</div>
           : <div className="message-md"><Markdown text={turn.text} />{streaming && <span className="caret" />}</div>)

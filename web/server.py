@@ -479,7 +479,8 @@ def create_app():
 
     @app.after_request
     def protect_response(response):
-        response.headers["Cache-Control"] = "no-store"
+        # Everything is private and changes, except figures a route marks as fixed (still only for this browser).
+        response.headers["Cache-Control"] = response.headers.pop("X-Masgent-Cache", None) or "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         # A route may set a stricter policy (cluster result files are served sandboxed).
         response.headers.setdefault("Content-Security-Policy",
@@ -1542,9 +1543,9 @@ def register_assistant(app, manager, storage):
     lock = Lock()
 
     def provider_table():
-        from core.agent import PROVIDERS
+        from core.agent import all_providers
 
-        return PROVIDERS
+        return all_providers()
 
     def configured(spec):
         return not spec["key"] or bool(get_secret(spec["key"]))
@@ -1559,16 +1560,21 @@ def register_assistant(app, manager, storage):
     def serialize(chat):
         with chat._lock:
             turns = [{"role": turn.role, "text": turn.text, "error": turn.error, "plan": turn.plan, "ts": turn.ts,
+                      "guide": getattr(turn, "guide", False),
                       "tools": [{"run_id": run.get("run_id"), "tool": run.get("tool"), "status": run.get("status")}
                                 for run in turn.tool_runs]} for turn in chat.turns]
-        return {"id": chat.id, "provider": chat.provider, "busy": chat.busy, "approved": chat.approved, "turns": turns}
+        return {"id": chat.id, "provider": chat.provider, "busy": chat.busy, "approved": chat.approved,
+                "guide_mode": bool(getattr(chat, "_no_quota", False)), "turns": turns}
 
     @app.get("/api/assistant/providers")
     def assistant_providers():
         if find_spec("pydantic_ai") is None:
             return {"available": False, "providers": []}
+        from core.agent import provider_out_of_credits
+
         return {"available": True, "providers": [
-            {"name": name, "configured": configured(spec), "key": spec["key"], "note": spec.get("note")}
+            {"name": name, "configured": configured(spec), "key": spec["key"], "note": spec.get("note"),
+             "out_of_credits": provider_out_of_credits(name)}
             for name, spec in provider_table().items()]}
 
     @app.post("/api/assistant/sessions")
@@ -1622,7 +1628,12 @@ def register_assistant(app, manager, storage):
     key_attempts = []
     key_lock = Lock()
 
+    custom_entries = []  # filled in by register_ai_keys below
+
     def key_entries():
+        return {**builtin_entries(), "custom": custom_entries[0]() if custom_entries else []}
+
+    def builtin_entries():
         from core.settings import read_env_file
 
         saved_env = read_env_file()
@@ -1681,6 +1692,11 @@ def register_assistant(app, manager, storage):
     def assistant_remove_key():
         set_secret(known_key(request.get_json(silent=True)), None)
         return key_entries()
+
+    from ai_keys import register_ai_keys
+
+    custom_entries.append(register_ai_keys(app, checks=AI_KEY_CHECKS, builtin_entries=builtin_entries,
+                                           provider_table=provider_table))
 
 
 def validated_value(field, value, example_names, options, bounds):

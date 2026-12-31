@@ -1,0 +1,119 @@
+{
+  "method": "auto",
+  "auto_hse_max_atoms": 0,
+  "magnetic_order": "fm",
+  "magnetic_screening": {
+    "enabled": true,
+    "kppa": 1000,
+    "max_concurrent": 5,
+    "candidates": [
+      "fm",
+      "afm_alternating",
+      "afm_layer_a",
+      "afm_layer_b",
+      "afm_layer_c"
+    ],
+    "include_low_spin": false
+  },
+  "electronic_classification": {
+    "enabled": true,
+    "gap_threshold_eV": 0.05,
+    "probe_kppa": 1000,
+    "metal_relax_ismear": 1,
+    "metal_relax_sigma": 0.1,
+    "insulator_relax_ismear": 0,
+    "insulator_relax_sigma": 0.05
+  },
+  "encut": 520,
+  "symprec": 0.001,
+  "lreal_auto_above_atoms": 30,
+  "kppa_relax": 1000,
+  "kppa_scf": 5000,
+  "kppa_dos": 8000,
+  "btp2": {
+    "enabled": false,
+    "kppa": 12000,
+    "nbands_multiplier": 1.5,
+    "interpolation_multiplier": 3,
+    "temperature_range_K": {
+      "start": 10,
+      "stop": 1200,
+      "step": 10
+    },
+    "doping_cm-3": [
+      -1e+19,
+      0,
+      1e+19
+    ],
+    "relaxation_time_model": "wang_tau_modern_btp2",
+    "wang_x": 0.5,
+    "tau_dos_bins": 5000,
+    "uniform_relaxation_time_s": 1e-14,
+    "nworkers": 8
+  },
+  "ediff": 1e-06,
+  "ediffg": -0.02,
+  "nedos": 5000,
+  "band_points": 15,
+  "band_path": {
+    "scheme": "seekpath_auto",
+    "symprec": 0.01,
+    "angle_tolerance": 5.0
+  },
+  "plot": {
+    "energy_window_eV": [
+      -4.0,
+      4.0
+    ],
+    "dos_percentile": 99.5,
+    "dos_margin": 1.1
+  },
+  "parallel": {
+    "mode": "auto",
+    "fallback_tasks": 48,
+    "max_kpar": 8,
+    "max_kpar_dos": 1,
+    "max_kpar_hse": 2,
+    "max_kpar_band": 1,
+    "preferred_ncore": [
+      8,
+      4,
+      2,
+      1
+    ]
+  },
+  "slurm": {
+    "job_name": "dos-band",
+    "partition": "short",
+    "nodes": 1,
+    "ntasks": 48,
+    "time": "24:00:00",
+    "constraint": "",
+    "account": ""
+  },
+  "vasp_command": "srun --mpi=pmi2 vasp_std",
+  "initial_moment": {
+    "V": 3.0,
+    "Cr": 4.0,
+    "Mn": 5.0,
+    "Fe": 5.0,
+    "Co": 3.0,
+    "Ni": 2.0,
+    "Ce": 1.0,
+    "Pr": 2.0,
+    "Nd": 3.0,
+    "Sm": 5.0,
+    "Eu": 7.0,
+    "Gd": 7.0
+  },
+  "relaxation_mode": "direct",
+  "relax_overrides": {
+    "NELM": 120,
+    "LMAXMIX": 6,
+    "ISMEAR": 1,
+    "SIGMA": 0.1,
+    "LWAVE": ".TRUE.",
+    "LCHARG": ".TRUE."
+  },
+  "mixing_profile": "default"
+}

@@ -42,6 +42,8 @@ Nothing has to be installed or typed on the cluster. When a browser connects, Ma
 
 **Extra setup commands** remain for unusual sites; most jobs leave them empty.
 
+The **Examples** section of the AIMD and NEB pages describes four finished Q_Infinite runs (La₂NiO₄₊δ and Li₂.₇₅In₀.₇₅Zr₀.₂₅Cl₆ for AIMD, an Al vacancy hop and La₁₆Ni₈O₃₃ for NEB), with the Masgent form settings that match each one. Its figures are not part of Masgent: the server downloads only those 35 images (`EXAMPLE_FILES` in `web/q_infinite.py`, about 24 MB) with the workflow code and sends them only to signed-in users. Without access to the repository the pages show Masgent's own reference figures instead.
+
 The server downloads Q_Infinite itself and keeps it up to date. It keeps a sparse clone of the workflow folders in `<data>/q_infinite`, checks the branch for a new commit every 2 minutes while the AIMD page is in use, and builds each new job from the newest commit. The page shows that commit, and each job records it. A job already created keeps the files it was built with. If GitHub cannot be reached, new jobs use the last downloaded commit and the page says so.
 
 The server needs `git` and read access to the repository. Locally, the git login of the account running the server is used: if `git clone` of the repository works in a terminal, nothing else is needed. In Docker or on a host, set `MASGENT_Q_INFINITE_TOKEN` to a read-only token (on GitHub, a fine-grained token for that one repository with *Contents: read*). It is passed to git in the environment and never written to disk.
