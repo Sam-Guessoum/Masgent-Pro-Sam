@@ -186,7 +186,7 @@ function Calculator({index}) {
     {error && <p role="alert">{error}</p>}
     {points && <><strong>{y} · {points.length===1?points[0][1].toPrecision(6):Math.min(...points.map(p=>p[1])).toPrecision(5)+' to '+Math.max(...points.map(p=>p[1])).toPrecision(5)}</strong>
       {index===3 && <p>Selected mismatch {Math.abs((2*Number(values[0])-1)**2-Number(values[1])).toPrecision(5)}</p>}
-      <Chart points={points} title={title} x={x} y={y}/></>}
+      {points.length>1&&<Chart points={points} title={title} x={x} y={y}/>}</>}
   </div>;
 }
 
@@ -200,6 +200,85 @@ const examples = [
  [[0,4.2],[0.25,4.2],[0.25,3.9],[0.6,3.9],[0.6,3.55],[1,3.55]],
  [[1.5,-0.4],[1.8,1.1],[2,1.6],[2.2,1.4],[2.6,0.8],[3,0.35],[4,0.05]]
 ];
+
+function contentURL(data,type){
+  const bytes=Uint8Array.from(atob(data),c=>c.charCodeAt(0));
+  return URL.createObjectURL(new Blob([bytes],{type}));
+}
+function MaterialPanels({index}){
+  const surface=index===4,kind=surface?'Surface':'interface';
+  const names=surface?['FeCoCrNi_FCC_111_O','MoNbTaVW_BCC_110_O']:['Al_MgAl2Cu','Al_MgO'];
+  const [option,setOption]=useState(0),[pictures,setPictures]=useState([]),[message,error]=useState('');
+  const [output,setOutput]=useState(null),[busy,wait]=useState(false),[plan,review]=useState(null);
+  const [files,pick]=useState({}),[ads,change]=useState('O_ox');
+  const roles=surface?['Bulk']:['Lower','Upper'];
+  const [galleryError,fail]=useState('');
+  const match=surface?/^(coverage_energies|coverage_manifest|electronic_structure(_adsorbate)?|migration_results|screen_energies|adsorption_energies|thickness_convergence|surface_energies|coverage_structure)\.csv$/:/^(B1_gamma_surface|B7_interlayer_relaxation|B8_charge_density_difference_candidate_\d+|B9_interface_pdos_candidate_\d+|adhesion_results_(screen|final))\.csv$/;
+  useEffect(()=>{let live=true;api('/example-figures').then(d=>{if(live)setPictures(d.items.filter(p=>p.module===(surface?6:8)));}).catch(e=>{if(live)fail(e.message);});return ()=>{live=false;};},[surface]);
+  useEffect(()=>()=>{if(output){for(const f of output.files)URL.revokeObjectURL(f.url);URL.revokeObjectURL(output.url);}},[output]);
+  useEffect(()=>()=>{if(plan)URL.revokeObjectURL(plan.url);},[plan]);
+  async function prepare(){
+    wait(true);error('');review(null);
+    try{
+      const inputs=await Promise.all(roles.map(async r=>({filename:files[r].name,upload:await encodeFile(files[r])})));
+      const d=await api('/material-review/'+kind,{inputs,adsorbate:ads});
+      review({...d.plan,url:contentURL(d.archive,'application/zip')});
+    }catch(e){error(e.message);}finally{wait(false);}
+  }
+  async function generate(list){
+    wait(true);error('');setOutput(null);
+    try{
+      let tables;
+      if(list){
+        tables={};let size=0;
+        for(const f of list.filter(f=>match.test(f.name))){
+          if(tables[f.name]!=null)throw Error('Choose one run at a time. Duplicate '+f.name);
+          size+=f.size;
+          if(f.size>3000000||size>10000000)throw Error('Use tables under 3 MB each and 10 MB total.');
+          tables[f.name]=await f.text();
+        }
+        if(!Object.keys(tables).length)throw Error('No supported result tables found. See the required file names below.');
+      }
+      const data=await api('/material-panels/'+((surface?0:2)+option),{tables});
+      const converted=data.files.map(f=>({name:f.name,url:contentURL(f.content,f.name.endsWith('.png')?'image/png':f.name.endsWith('.pdf')?'application/pdf':'text/csv')}));
+      setOutput({files:converted,notes:data.notes,url:contentURL(data.archive,'application/zip'),source:list?'Uploaded results':names[option].replaceAll('_',' ')+' · example data'});
+    }catch(e){error(e.message);}finally{wait(false);}
+  }
+  const originals=pictures.filter(f=>f.path.startsWith('examples/'+names[option]+'/'));
+  const plots=output?.files.filter(f=>f.name.endsWith('.png'))||[];
+  return <>
+    <section className="card inset stack">
+      <h3>{surface?'Review a bulk structure':'Review two interface structures'}</h3>
+      <p>Choose ordered POSCAR or CIF files with up to 128 sites each. Review prepares normalized inputs. Full simulations require cluster validation and approval.</p>
+      {roles.map(role=><label key={role}>{role} structure <input type="file" disabled={busy} onChange={e=>{pick({...files,[role]:e.target.files[0]});review(null);}}/></label>)}
+      {surface&&<label>Adsorbate <select disabled={busy} value={ads} onChange={e=>{change(e.target.value);review(null);}}>{'O_ox O H O2 OH OOH H2O CO CO2 COOH CHO N NH NH2 NH3 S SH SO2'.split(' ').map(a=><option key={a}>{a}</option>)}</select></label>}
+      <button className="btn" disabled={busy||roles.some(r=>!files[r])} onClick={prepare}>Prepare structure review</button>
+      {plan&&<><strong>{plan.status}</strong>{plan.structures.map(s=><p key={s.role}>{s.role} · {s.formula} · {s.sites} sites · {s.volume} Å³</p>)}
+        <p>{plan.stages.join(' → ')}</p><a href={plan.url} download={kind+'-inputs.zip'}>Download reviewed structures and plan</a></>}
+      {message&&<p role="alert">{message}</p>}
+    </section>
+    <section className="card inset stack">
+      <h3>Generate figures from results</h3>
+      <p>{surface?'Rebuild coverage and electronic panels with the original plotting routines. Explore site screening, migration, adsorption and thickness trends.':'Rebuild the original B1 registry map and plot layer displacement, charge redistribution and orbital spectra.'} This plots existing calculation data.</p>
+      <div className="presets">{names.map((n,i)=><button key={n} disabled={busy} className="preset" aria-pressed={i===option} onClick={()=>{setOption(i);setOutput(null);error('');}}>{n.replaceAll('_',' ')}</button>)}</div>
+      <button className="btn btn-primary" disabled={busy} onClick={()=>generate(null)}>{busy?'Processing…':'Generate figures from example tables'}</button>
+      <details><summary>Generate from your own run</summary><p>Only matching CSVs are sent to the server. Choose one run folder or select individual tables.</p>
+      <p>{surface?'coverage_energies.csv, coverage_manifest.csv, electronic_structure.csv, electronic_structure_adsorbate.csv, coverage_structure.csv, adsorption_energies.csv, screen_energies.csv, migration_results.csv, surface_energies.csv, thickness_convergence.csv':'B1_gamma_surface.csv or adhesion_results_screen.csv with optional adhesion_results_final.csv, B7_interlayer_relaxation.csv, B8_charge_density_difference_candidate_*.csv, B9_interface_pdos_candidate_*.csv'}</p>
+      <label>Run folder <input type="file" multiple webkitdirectory="" disabled={busy} onChange={e=>{generate([...e.target.files]);e.target.value='';}}/></label>
+      <label>Result tables <input type="file" multiple accept=".csv" disabled={busy} onChange={e=>{generate([...e.target.files]);e.target.value='';}}/></label></details>
+      {output&&<><div className="section-head"><strong>{output.source} · {plots.length} plots</strong>{plots.length>0&&<a download={kind+'-figures.zip'} href={output.url}>Download figures (ZIP)</a>}</div>
+        {output.notes.map(n=><small key={n}>{n}</small>)}
+        {plots.map(f=><div className="stack" key={f.name}><strong>{f.name.slice(0,-4).replaceAll('_',' ')}</strong>
+          <a href={f.url} target="_blank" rel="noreferrer"><img width="100%" src={f.url} alt={f.name}/></a>
+          <div className="presets">{output.files.filter(a=>a.name.slice(0,-4)===f.name.slice(0,-4)).map(a=><a key={a.name} href={a.url} download={a.name}>Download {a.name.slice(-3).toUpperCase()}</a>)}</div></div>)}
+      </>}
+      <details><summary>Original figures · {originals.length} available for {names[option].replaceAll('_',' ')}</summary>
+      <p>These include views requiring raw structures or charge grids beyond the CSV tables.</p>
+      {galleryError&&<p role="alert">{galleryError}</p>}
+      {originals.map(f=><figure key={f.id}><figcaption>{f.path.split('/').pop()}</figcaption><img loading="lazy" width="100%" alt={f.path} src={'./api/example-figures/'+f.id}/><a href={'./api/example-figures/'+f.id} download={f.path.split('/').pop()}>Download figure</a></figure>)}</details>
+    </section>
+  </>;
+}
 
 function QResults({ tool }) {
   const { catalog } = useWorkspace();
@@ -254,7 +333,7 @@ function QResults({ tool }) {
 }
 
 function ToolPanel({ tool }) {
-  if (tool.qIndex != null) return <section className="tool-panel card stack"><h2>{tool.title}</h2><p>{tool.description}</p><Calculator index={tool.qIndex}/><QResults tool={tool} /></section>;
+  if (tool.qIndex != null) return <section className="tool-panel card stack"><h2>{tool.title}</h2><p>{tool.description}</p>{[4,6].includes(tool.qIndex)&&<MaterialPanels key={tool.qIndex} index={tool.qIndex}/>}<Calculator index={tool.qIndex}/><QResults tool={tool} /></section>;
   return <StandardTool tool={tool} />;
 }
 
